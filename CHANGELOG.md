@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.0
+
+- First stable release: the development phase is complete. From here on there are fixes and smaller
+  improvements.
+
 ## 0.12.0
 
 - Stage display over NDI: Settings › Stage › NDI sends the stage display as its own NDI source
