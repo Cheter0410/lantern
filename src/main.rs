@@ -8,6 +8,7 @@ mod app;
 mod audio;
 mod builds;
 mod deck;
+mod devprobe;
 mod health;
 mod media;
 mod ndi;

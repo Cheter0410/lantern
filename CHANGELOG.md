@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.1
+
+- macOS: the microphone indicator no longer flashes, and Settings › Audio no longer freezes the
+  window every few seconds. The audio library opened each device's input to read its formats, and
+  Lantern listed the devices again and again (the settings page, the LTC input menu, and twice a
+  second while the chosen output is missing). Each device is now read once; later lists only
+  compare names (a device that is plugged in again is read again).
+
 ## 1.0.0
 
 - First stable release: the development phase is complete. From here on there are fixes and smaller

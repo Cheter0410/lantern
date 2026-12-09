@@ -280,10 +280,7 @@ impl Mixer {
 
 /// Output devices by name.
 pub fn devices() -> Vec<String> {
-    cpal::default_host()
-        .output_devices()
-        .map(|ds| ds.filter_map(|d| d.name().ok()).collect())
-        .unwrap_or_default()
+    crate::devprobe::outputs().into_iter().map(|(n, _, _)| n).collect()
 }
 
 /// What a device offers: most channels, sample rates (of [`RATES`]), its own rate.
@@ -299,30 +296,31 @@ fn find_device(name: &str) -> Option<cpal::Device> {
     if name.is_empty() {
         host.default_output_device()
     } else {
-        host.output_devices()
-            .ok()?
-            .find(|d| d.name().ok().as_deref() == Some(name))
+        crate::devprobe::outputs()
+            .into_iter()
+            .find(|(n, _, _)| n == name)
+            .map(|(_, d, _)| d)
     }
 }
 
 pub fn caps(name: &str) -> Option<Caps> {
-    let dev = find_device(name)?;
-    let default_rate = dev.default_output_config().ok()?.sample_rate().0;
-    let ranges: Vec<_> = dev.supported_output_configs().ok()?.collect();
-    let channels = ranges.iter().map(|r| r.channels()).max().unwrap_or(2);
+    let wanted = if name.is_empty() {
+        cpal::default_host().default_output_device()?.name().ok()?
+    } else {
+        name.to_string()
+    };
+    let (_, _, o) = crate::devprobe::outputs()
+        .into_iter()
+        .find(|(n, _, _)| *n == wanted)?;
     let rates = RATES
         .iter()
         .copied()
-        .filter(|r| {
-            ranges
-                .iter()
-                .any(|c| c.min_sample_rate().0 <= *r && *r <= c.max_sample_rate().0)
-        })
+        .filter(|r| o.ranges.iter().any(|(lo, hi)| lo <= r && r <= hi))
         .collect();
     Some(Caps {
-        channels,
+        channels: o.channels,
         rates,
-        default_rate,
+        default_rate: o.default_rate,
     })
 }
 

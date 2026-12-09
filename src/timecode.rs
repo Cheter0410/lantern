@@ -68,10 +68,7 @@ impl Default for Input {
 
 /// Audio inputs by name.
 pub fn audio_inputs() -> Vec<String> {
-    cpal::default_host()
-        .input_devices()
-        .map(|d| d.filter_map(|d| d.name().ok()).collect())
-        .unwrap_or_default()
+    crate::devprobe::inputs().into_iter().map(|(n, _)| n).collect()
 }
 
 /// MIDI inputs of this computer by name (IAC buses, interfaces, virtual ports).
@@ -281,9 +278,10 @@ impl Input {
         let dev = if self.cfg.ltc_device.is_empty() {
             host.default_input_device()
         } else {
-            host.input_devices().ok().and_then(|mut d| {
-                d.find(|d| d.name().ok().as_deref() == Some(self.cfg.ltc_device.as_str()))
-            })
+            crate::devprobe::inputs()
+                .into_iter()
+                .find(|(n, _)| *n == self.cfg.ltc_device)
+                .map(|(_, d)| d)
         }
         .ok_or("Audio input not found")?;
         let name = dev.name().unwrap_or_default();
