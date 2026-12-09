@@ -243,12 +243,13 @@ impl App {
         ui.add_space(4.0);
         ui.label(
             RichText::new(format!(
-                "Version {}  ·  PowerPoint, Keynote, PDF  ·  Display, NDI, Timecode",
+                "Version {}  ·  PowerPoint, Keynote, PDF  ·  Display, NDI®, Timecode",
                 env!("CARGO_PKG_VERSION")
             ))
             .size(12.5)
             .color(MUTED),
         );
+        ui.label(RichText::new(crate::ndi::TRADEMARK).size(10.5).color(MUTED));
         ui.add_space((inner.height() * 0.07).clamp(18.0, 56.0));
 
         if let Some(e) = self.start.error.clone() {

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.2
+
+- NDI notice as the NDI licence asks: the NDI settings (output and stage display) link to ndi.video
+  and name the NDI trademark; Settings › Program has an NDI section; the start screen names the
+  trademark. A NOTICE file with the terms for the NDI parts ships with every download.
+- Settings › Program: the keys list showed empty boxes instead of the arrow keys; they are now
+  written as words.
+
 ## 1.0.1
 
 - macOS: the microphone indicator no longer flashes, and Settings › Audio no longer freezes the

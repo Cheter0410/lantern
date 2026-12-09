@@ -14,6 +14,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const WEBSITE: &str = "https://ndi.video/tools/";
+/// The NDI licence asks for a link to it wherever NDI is chosen, and the trademark notice.
+pub const SITE: &str = "https://ndi.video";
+pub const TRADEMARK: &str = "NDI® is a registered trademark of Vizrt NDI AB.";
+pub const LICENSE: &str = "https://ndi.link/ndisdk_license";
 
 #[repr(C)]
 struct SendCreate {

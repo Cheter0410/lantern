@@ -57,6 +57,7 @@ make_dmg() {
   lipo -create -output "$APP/Contents/MacOS/lantern" "${BINS[@]}"
   cp "$FF/ffmpeg" "$APP/Contents/MacOS/ffmpeg"
   cp "$FF/FFMPEG.txt" "$APP/Contents/Resources/FFMPEG.txt"
+  cp NOTICE "$APP/Contents/Resources/NOTICE"
   sed "s/APP_VERSION/$V/g" packaging/macos/Info.plist > "$APP/Contents/Info.plist"
   ICONSET="$WORK/Lantern.iconset"
   mkdir -p "$ICONSET"

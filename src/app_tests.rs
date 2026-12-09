@@ -952,6 +952,12 @@ fn web_remote_controls_the_show() {
     h.state_mut().settings_tab = super::SettingsTab::Network;
     h.run_steps(4);
     assert!(h.query_by_label("Scan with the phone, or open:").is_some());
+    // Settings › Program: the NDI section.
+    h.state_mut().settings_tab = super::SettingsTab::Program;
+    h.run_steps(3);
+    assert!(h.query_by_label("NDI SDK licence").is_some());
+    h.state_mut().settings_tab = super::SettingsTab::Network;
+    h.run_steps(3);
     assert_eq!(h.state().web.server.as_ref().map(|s| s.clients()), Some(1));
     shots.take(&mut h, "w1-settings");
     let _ = std::fs::remove_dir_all(dir);
@@ -1104,6 +1110,9 @@ fn several_outputs_show_the_same_picture() {
     }
     h.run_steps(3);
     assert!(h.query_by_label("Also on").is_some());
+    // The NDI licence: a link to ndi.video and the trademark.
+    assert!(h.query_by_label("ndi.video").is_some());
+    assert!(h.query_by_label(crate::ndi::TRADEMARK).is_some());
     h.get_by_label("Display 3").click();
     h.run_steps(2);
     h.get_by_label("Display 4").click();

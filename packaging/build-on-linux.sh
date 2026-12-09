@@ -31,7 +31,7 @@ NAME="lantern-$V-linux-x86_64"
 TAR="dist/$NAME.tar.gz"
 make_tar() {
   rm -rf "dist/$NAME" && mkdir -p "dist/$NAME"
-  cp "$BIN" README.md packaging/linux/lantern.desktop "dist/$NAME/"
+  cp "$BIN" README.md NOTICE packaging/linux/lantern.desktop "dist/$NAME/"
   cp target/ffmpeg/linux-out/ffmpeg target/ffmpeg/linux-out/FFMPEG.txt "dist/$NAME/"
   cp assets/icon.png "dist/$NAME/lantern.png"
   tar -C dist -czf "$TAR" "$NAME" && rm -rf "dist/$NAME"
@@ -51,7 +51,7 @@ if [ -z "${SKIP_WINDOWS:-}" ]; then
   export WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
   SETUP="dist/Lantern-Setup-$V.exe"
   make_setup() {
-    rm -rf stage && mkdir -p stage && cp "$EXE" README.md stage/
+    rm -rf stage && mkdir -p stage && cp "$EXE" README.md NOTICE stage/
     cp target/ffmpeg/windows-out/ffmpeg.exe target/ffmpeg/windows-out/FFMPEG.txt stage/
     "$WINE" "$ISCC" "/DAppVersion=$V" "Z:$(pwd)/packaging/windows/lantern.iss"
     rm -rf stage

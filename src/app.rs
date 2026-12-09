@@ -2053,6 +2053,7 @@ impl App {
                             .hint_text("Lantern")
                             .desired_width(160.0),
                     );
+                    ui.hyperlink_to(RichText::new("ndi.video").small(), ndi::SITE);
                 });
                 ui.end_row();
                 ui.label(RichText::new("Frame rate").color(MUTED));
@@ -2116,6 +2117,7 @@ impl App {
                 );
             }
         }
+        ui.label(RichText::new(ndi::TRADEMARK).small().color(MUTED));
         self.test_switch(ui);
         ui.add_space(6.0);
         ui.label(
@@ -2401,8 +2403,8 @@ impl App {
             .spacing([16.0, 4.0])
             .show(ui, |ui| {
                 for (k, what) in [
-                    ("Space · → · Page Down · Enter", "GO+ (next slide)"),
-                    ("← · Page Up · Backspace", "GO\u{2212} (slide back)"),
+                    ("Space · Right arrow · Page Down · Enter", "GO+ (next slide)"),
+                    ("Left arrow · Page Up · Backspace", "GO\u{2212} (slide back)"),
                     ("B", "Blackout"),
                     ("K", "Play / pause the video or sound"),
                     ("Home", "First slide"),
@@ -2420,6 +2422,23 @@ impl App {
                 .small()
                 .color(MUTED),
         );
+        ui.add_space(10.0);
+        ui.label(RichText::new("NDI").strong());
+        ui.label(RichText::new(ndi::TRADEMARK).color(MUTED));
+        ui.label(
+            RichText::new(
+                "Lantern uses the NDI runtime installed on this computer and does not include it. \
+                 The NDI runtime is licensed under its own terms; Lantern is not a product of \
+                 Vizrt NDI AB. The terms for the NDI parts are in the NOTICE file.",
+            )
+            .small()
+            .color(MUTED),
+        );
+        ui.horizontal(|ui| {
+            ui.hyperlink_to("ndi.video", ndi::SITE);
+            ui.hyperlink_to("NDI Tools", ndi::WEBSITE);
+            ui.hyperlink_to("NDI SDK licence", ndi::LICENSE);
+        });
     }
 
     /// One line at the top of the centre: LibreOffice missing, file changed,

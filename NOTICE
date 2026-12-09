@@ -1,0 +1,29 @@
+Lantern
+Copyright (c) the Lantern authors. Licensed under MIT OR Apache-2.0 (see Cargo.toml).
+
+NDI
+---
+NDI® is a registered trademark of Vizrt NDI AB. More about NDI: https://ndi.video
+
+Lantern can send its output and stage display over NDI. For that it loads the NDI runtime that is installed
+on the computer (for example with NDI Tools, https://ndi.video/tools/). Lantern does not include the
+NDI runtime or any other part of the NDI SDK. The NDI runtime is copyright (c) Vizrt NDI AB and is
+licensed under its own terms (https://ndi.link/ndisdk_license). Lantern is not a product of
+Vizrt NDI AB and is not sponsored or endorsed by it.
+
+The following terms apply to the NDI parts used by Lantern, in addition to and taking precedence over
+Lantern's own licence:
+
+- You may not modify the NDI SDK, the NDI runtime, NDI products or any part of them.
+- You may not reverse engineer, disassemble or recompile the NDI SDK, the NDI runtime, NDI products
+  or any part of them, or the protocols they use, whether sent over a network or used on a machine,
+  and you may not attempt to do so.
+- You may not circumvent any technical limitation of the NDI SDK, the NDI runtime or NDI products.
+- You may not remove, obscure or alter any proprietary notice or label in them.
+- Vizrt NDI AB and its licensors give no warranty of any kind. To the extent permitted by law, they
+  are not liable for any damages, direct, indirect, incidental or consequential, arising from the use
+  of Lantern.
+- You must comply with all relevant export laws and regulations of the United States.
+- If you use Lantern to develop products that use NDI, you must comply with the NDI SDK licence,
+  keep current and complete NDI compatibility, and pass on the terms of this section in your own
+  licence.

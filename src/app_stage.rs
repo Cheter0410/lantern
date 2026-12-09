@@ -418,6 +418,7 @@ impl App {
                             }
                         }
                     });
+                    ui.hyperlink_to(RichText::new("ndi.video").small(), ndi::SITE);
                 });
                 ui.end_row();
             });
@@ -447,6 +448,7 @@ impl App {
                 .color(MUTED),
             );
         }
+        ui.label(RichText::new(ndi::TRADEMARK).small().color(MUTED));
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Browser").color(MUTED));

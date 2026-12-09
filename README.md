@@ -83,6 +83,15 @@ a level meter. With NDI on, the sound goes along with the picture too.
 
 Not yet: animations inside slides (a slide shows its final state).
 
+
+## NDI
+
+NDI output uses the NDI runtime installed on the computer (NDI Tools from
+[ndi.video](https://ndi.video/tools/)); Lantern does not ship it. NDI® is a registered trademark of
+Vizrt NDI AB. Lantern is not a product of Vizrt NDI AB. The NDI runtime has its own licence
+([NDI SDK licence](https://ndi.link/ndisdk_license)); the terms that apply to the NDI parts are in
+[NOTICE](NOTICE).
+
 ## Build and install
 
 Linux (no sudo: it goes into `~/.local/share/showtime-suite/apps`, the folder Showtime Suite installs all apps
