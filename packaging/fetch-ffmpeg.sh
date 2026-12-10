@@ -4,7 +4,7 @@
 # Lantern starts it as a separate program to play the videos in presentations.
 # Downloads are kept in target/ffmpeg/ and checked against their checksums.
 #   macOS:           https://ffmpeg.martin-riedl.de (static, GPL, pinned below)
-#   Linux, Windows:  https://github.com/BtbN/FFmpeg-Builds (static, LGPL, branch n9.0)
+#   Linux, Windows:  https://github.com/BtbN/FFmpeg-Builds (static, LGPL, newest 9.x release branch)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 PLATFORM="$1"
@@ -38,13 +38,18 @@ case "$PLATFORM" in
     chmod +x "$OUT/ffmpeg"
     ;;
   linux-x86_64|windows-x86_64)
-    if [ "$PLATFORM" = linux-x86_64 ]; then
-      NAME=ffmpeg-n9.0-latest-linux64-lgpl-9.0.tar.xz
-    else
-      NAME=ffmpeg-n9.0-latest-win64-lgpl-9.0.zip
-    fi
     # The "latest" builds change daily: always fetch the checksums, re-download if needed.
     curl -fsSL --retry 3 -o "$CACHE/checksums.sha256" "$BTBN/checksums.sha256"
+    # BtbN only keeps the current release branches (9.0 went when 9.1 came):
+    # take the newest 9.x there is.
+    if [ "$PLATFORM" = linux-x86_64 ]; then
+      PATTERN='ffmpeg-n9\.[0-9]+-latest-linux64-lgpl-9\.[0-9]+\.tar\.xz'
+    else
+      PATTERN='ffmpeg-n9\.[0-9]+-latest-win64-lgpl-9\.[0-9]+\.zip'
+    fi
+    NAME=$(grep -oE "$PATTERN\$" "$CACHE/checksums.sha256" | sort -t. -k2,2n | tail -n 1 || true)
+    [ -n "$NAME" ] || { echo "No FFmpeg 9.x build for $PLATFORM in the checksums of $BTBN" >&2; exit 1; }
+    echo "Using $NAME" >&2
     SHA=$(grep " \*\?$NAME\$" "$CACHE/checksums.sha256" | cut -d' ' -f1)
     [ -n "$SHA" ] || { echo "$NAME is not in the checksums" >&2; exit 1; }
     if [ ! -s "$CACHE/$NAME" ] || [ "$(sha256 "$CACHE/$NAME")" != "$SHA" ]; then

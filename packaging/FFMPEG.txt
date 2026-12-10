@@ -8,7 +8,7 @@ is not part of Lantern and keeps its own license:
 - macOS: static build from https://ffmpeg.martin-riedl.de (FFmpeg 9.0.2),
   licensed under the GNU General Public License, version 2 or later.
 - Windows and Linux: static LGPL build from
-  https://github.com/BtbN/FFmpeg-Builds (FFmpeg 9.0), licensed under the
+  https://github.com/BtbN/FFmpeg-Builds (newest FFmpeg 9.x release), licensed under the
   GNU Lesser General Public License, version 2.1 or later.
 
 The source code of FFmpeg is available at https://ffmpeg.org/download.html,

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.3
+
+- Release: the Linux and Windows packages take the newest FFmpeg 9.x build. The 9.0 builds were
+  removed when 9.1 came out, and the release stopped at "FFmpeg für Linux".
+
 ## 1.0.2
 
 - NDI notice as the NDI licence asks: the NDI settings (output and stage display) link to ndi.video
