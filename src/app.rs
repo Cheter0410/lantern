@@ -97,7 +97,7 @@ impl Settings {
             let _ = std::fs::create_dir_all(d);
         }
         if let Ok(t) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(f, t);
+            let _ = crate::show::write_atomic(&f, t.as_bytes());
         }
     }
 }
@@ -1418,14 +1418,7 @@ impl App {
         // Live big, next smaller beside it; together at most about half the
         // height, and never so big that the rows below (video bar, GO, notes,
         // the stage row) are pushed out of the window.
-        let below = 60.0
-            + 70.0
-            + 110.0
-            + if self.stage_shown() {
-                72.0
-            } else {
-                0.0
-            };
+        let below = 60.0 + 70.0 + 110.0 + if self.stage_shown() { 72.0 } else { 0.0 };
         let max_h = (avail.y * 0.5).min(avail.y - below - 30.0).max(120.0);
         let live_w = ((avail.x - gap) * 0.64).min(max_h * aspect).max(160.0);
         let next_w = ((avail.x - gap) * 0.36).min(live_w * 0.62).max(100.0);
@@ -2403,8 +2396,14 @@ impl App {
             .spacing([16.0, 4.0])
             .show(ui, |ui| {
                 for (k, what) in [
-                    ("Space · Right arrow · Page Down · Enter", "GO+ (next slide)"),
-                    ("Left arrow · Page Up · Backspace", "GO\u{2212} (slide back)"),
+                    (
+                        "Space · Right arrow · Page Down · Enter",
+                        "GO+ (next slide)",
+                    ),
+                    (
+                        "Left arrow · Page Up · Backspace",
+                        "GO\u{2212} (slide back)",
+                    ),
                     ("B", "Blackout"),
                     ("K", "Play / pause the video or sound"),
                     ("Home", "First slide"),

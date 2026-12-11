@@ -139,7 +139,12 @@ impl Server {
     pub fn stage_clients(&self) -> usize {
         self.shared
             .lock()
-            .map(|s| s.stage_clients.values().filter(|t| t.elapsed() < SEEN).count())
+            .map(|s| {
+                s.stage_clients
+                    .values()
+                    .filter(|t| t.elapsed() < SEEN)
+                    .count()
+            })
             .unwrap_or(0)
     }
 
@@ -282,7 +287,12 @@ fn serve(
         return Ok(());
     };
     if req.path == "/stage" || req.path == "/stage/" {
-        return respond(&mut stream, "200 OK", "text/html; charset=utf-8", STAGE_PAGE.as_bytes());
+        return respond(
+            &mut stream,
+            "200 OK",
+            "text/html; charset=utf-8",
+            STAGE_PAGE.as_bytes(),
+        );
     }
     if req.path == "/" || req.path == "/index.html" {
         return respond(

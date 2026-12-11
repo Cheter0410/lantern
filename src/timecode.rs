@@ -68,7 +68,10 @@ impl Default for Input {
 
 /// Audio inputs by name.
 pub fn audio_inputs() -> Vec<String> {
-    crate::devprobe::inputs().into_iter().map(|(n, _)| n).collect()
+    crate::devprobe::inputs()
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect()
 }
 
 /// MIDI inputs of this computer by name (IAC buses, interfaces, virtual ports).
@@ -430,8 +433,14 @@ mod tests {
     #[test]
     fn midi_port_names_without_the_alsa_numbers() {
         assert!(same_port("IAC Driver Bus 1", "IAC Driver Bus 1"));
-        assert!(same_port("MIDI4x4:MIDI4x4 MIDI 1 24:0", "MIDI4x4:MIDI4x4 MIDI 1 28:0"));
-        assert!(!same_port("MIDI4x4:MIDI4x4 MIDI 1 24:0", "MIDI4x4:MIDI4x4 MIDI 2 24:1"));
+        assert!(same_port(
+            "MIDI4x4:MIDI4x4 MIDI 1 24:0",
+            "MIDI4x4:MIDI4x4 MIDI 1 28:0"
+        ));
+        assert!(!same_port(
+            "MIDI4x4:MIDI4x4 MIDI 1 24:0",
+            "MIDI4x4:MIDI4x4 MIDI 2 24:1"
+        ));
         assert!(!same_port("IAC Driver Bus 1", "IAC Driver Bus 2"));
         assert!(!same_port("Bus 10:30", "Bus 1"));
     }

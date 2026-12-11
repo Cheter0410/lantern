@@ -280,7 +280,10 @@ impl Mixer {
 
 /// Output devices by name.
 pub fn devices() -> Vec<String> {
-    crate::devprobe::outputs().into_iter().map(|(n, _, _)| n).collect()
+    crate::devprobe::outputs()
+        .into_iter()
+        .map(|(n, _, _)| n)
+        .collect()
 }
 
 /// What a device offers: most channels, sample rates (of [`RATES`]), its own rate.

@@ -108,7 +108,11 @@ impl App {
     pub(super) fn stage_shown(&self) -> bool {
         self.show.stage.display.is_some()
             || self.show.stage.ndi
-            || self.web.server.as_ref().is_some_and(|s| s.stage_clients() > 0)
+            || self
+                .web
+                .server
+                .as_ref()
+                .is_some_and(|s| s.stage_clients() > 0)
     }
 
     pub(super) fn stage_scene(&self) -> StageScene {
@@ -408,8 +412,9 @@ impl App {
                 ui.end_row();
                 ui.label(RichText::new("NDI").color(MUTED));
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut c.ndi, "Send as NDI source")
-                        .on_hover_text("For a monitor, a recorder or a vision mixer anywhere in the network");
+                    ui.checkbox(&mut c.ndi, "Send as NDI source").on_hover_text(
+                        "For a monitor, a recorder or a vision mixer anywhere in the network",
+                    );
                     ui.add_enabled_ui(c.ndi, |ui| {
                         ui.add(egui::TextEdit::singleline(&mut c.ndi_name).desired_width(150.0));
                         for (h, label) in [(720, "720p"), (1080, "1080p")] {
@@ -478,13 +483,23 @@ impl App {
             let minutes = self.show.stage.timer_minutes;
             let s = self.stage_scene();
             ui.label(RichText::new("Countdown").color(MUTED));
-            ui.label(RichText::new(&s.timer).monospace().size(17.0).strong().color(s.timer_color));
+            ui.label(
+                RichText::new(&s.timer)
+                    .monospace()
+                    .size(17.0)
+                    .strong()
+                    .color(s.timer_color),
+            );
             ui.label(RichText::new(s.timer_state).small().color(MUTED));
             let running = self.stage.timer.running();
             if ui.button(if running { "Pause" } else { "Start" }).clicked() {
                 self.stage.timer.toggle();
             }
-            if ui.button("Reset").on_hover_text(format!("Back to {minutes}:00")).clicked() {
+            if ui
+                .button("Reset")
+                .on_hover_text(format!("Back to {minutes}:00"))
+                .clicked()
+            {
                 self.stage.timer.reset(minutes);
             }
         });

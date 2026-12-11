@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.4
+
+- **Saving is crash-safe**: the show file and the settings are written to a temporary file, flushed to disk and renamed over the old one. A crash or power cut during saving no longer leaves a cut-off show file.
+- The shared RTP-MIDI test file matches Show Master's again (Clippy failed on a deprecated call).
+- Robustness tests: damaged presentations (cut off, broken XML, missing parts) and RTP-MIDI / timecode packets never crash Lantern.
+- `clippy.toml` like Show Master: tests may unwrap; Clippy is clean with `-D warnings`.
+- Source formatted with rustfmt.
+
 ## 1.0.3
 
 - Release: the Linux and Windows packages take the newest FFmpeg 9.x build. The 9.0 builds were

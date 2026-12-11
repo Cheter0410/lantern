@@ -216,7 +216,11 @@ impl App {
                     ui.label(RichText::new(&url).monospace().size(16.0).strong());
                 }
                 let stage = format!("{}/stage", named.as_deref().unwrap_or(&url));
-                ui.label(RichText::new(format!("Stage display in a browser (iPad): {stage}")).small().color(MUTED));
+                ui.label(
+                    RichText::new(format!("Stage display in a browser (iPad): {stage}"))
+                        .small()
+                        .color(MUTED),
+                );
                 ui.add_space(4.0);
                 let n = self.web.server.as_ref().map_or(0, |s| s.clients());
                 let (text, color) = match n {

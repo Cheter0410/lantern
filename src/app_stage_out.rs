@@ -31,10 +31,15 @@ pub(in crate::app) struct StagePics {
 impl StageRender {
     pub(in crate::app) fn new(rs: &egui_wgpu::RenderState, size: (u32, u32)) -> Self {
         let format = wgpu::TextureFormat::Rgba8Unorm;
-        let renderer = egui_wgpu::Renderer::new(&rs.device, format, egui_wgpu::RendererOptions::default());
+        let renderer =
+            egui_wgpu::Renderer::new(&rs.device, format, egui_wgpu::RendererOptions::default());
         let texture = rs.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("lantern stage"),
-            size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -72,8 +77,11 @@ impl StageRender {
         if self.pics.len() > 6 {
             self.pics.clear();
         }
-        let ci = egui::ColorImage::from_rgba_unmultiplied([img.w as usize, img.h as usize], &img.rgba);
-        let t = self.ctx.load_texture("stage-pic", ci, egui::TextureOptions::LINEAR);
+        let ci =
+            egui::ColorImage::from_rgba_unmultiplied([img.w as usize, img.h as usize], &img.rgba);
+        let t = self
+            .ctx
+            .load_texture("stage-pic", ci, egui::TextureOptions::LINEAR);
         self.pics.insert(key, t.clone());
         t
     }
@@ -140,10 +148,19 @@ impl StageRender {
                 self.renderer.update_texture(device, queue, id, &d);
             }
         }
-        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [w, h], pixels_per_point: ppp };
-        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("lantern stage") });
-        let user = self.renderer.update_buffers(device, queue, &mut enc, &prims, &screen);
-        let view = self.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let screen = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [w, h],
+            pixels_per_point: ppp,
+        };
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("lantern stage"),
+        });
+        let user = self
+            .renderer
+            .update_buffers(device, queue, &mut enc, &prims, &screen);
+        let view = self
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
         {
             let mut pass = enc
                 .begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -172,24 +189,37 @@ impl StageRender {
                     rows_per_image: None,
                 },
             },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
         );
         queue.submit(user.into_iter().chain(std::iter::once(enc.finish())));
         for id in delta.free.drain() {
             self.renderer.free_texture(&id);
         }
         let (tx, rx) = mpsc::channel();
-        self.buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
+        self.buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
         self.pending = Some(rx);
     }
 
     /// Draw and wait for the picture (tests).
     #[cfg(test)]
-    pub(in crate::app) fn draw_now(&mut self, scene: StageScene, pics: StagePics) -> Option<Vec<u8>> {
+    pub(in crate::app) fn draw_now(
+        &mut self,
+        scene: StageScene,
+        pics: StagePics,
+    ) -> Option<Vec<u8>> {
         self.draw(scene, pics);
-        let _ = self.rs.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(Duration::from_secs(10)) });
+        let _ = self.rs.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(Duration::from_secs(10)),
+        });
         self.collect()
     }
 }
@@ -217,8 +247,16 @@ impl App {
         let size = cfg.ndi_size();
         // Moving clocks and a flashing message: 25 pictures a second are plenty.
         let fps = 25;
-        let name = if cfg.ndi_name.trim().is_empty() { "Lantern Stage".to_string() } else { cfg.ndi_name.trim().to_string() };
-        let fresh = self.stage_out.sender.as_ref().is_some_and(|s| s.name == name && s.size == size);
+        let name = if cfg.ndi_name.trim().is_empty() {
+            "Lantern Stage".to_string()
+        } else {
+            cfg.ndi_name.trim().to_string()
+        };
+        let fresh = self
+            .stage_out
+            .sender
+            .as_ref()
+            .is_some_and(|s| s.name == name && s.size == size);
         if !fresh {
             self.stage_out.sender = None;
             match ndi::FrameSender::start(&name, size.0, size.1, fps) {
@@ -235,14 +273,30 @@ impl App {
         let Some(rs) = frame.wgpu_render_state() else {
             return;
         };
-        if self.stage_out.render.as_ref().is_none_or(|r| r.size != size) {
+        if self
+            .stage_out
+            .render
+            .as_ref()
+            .is_none_or(|r| r.size != size)
+        {
             self.stage_out.render = Some(StageRender::new(rs, size));
         }
         // Nobody watching: no need to draw (the sender repeats the last picture).
-        let watched = self.stage_out.sender.as_ref().and_then(ndi::FrameSender::receivers) != Some(0);
-        let due = self.stage_out.at.is_none_or(|t| t.elapsed() >= Duration::from_millis(1000 / u64::from(fps)));
+        let watched = self
+            .stage_out
+            .sender
+            .as_ref()
+            .and_then(ndi::FrameSender::receivers)
+            != Some(0);
+        let due = self
+            .stage_out
+            .at
+            .is_none_or(|t| t.elapsed() >= Duration::from_millis(1000 / u64::from(fps)));
         let scene = (watched && due).then(|| (self.stage_scene(), self.stage_pics()));
-        let (Some(render), Some(sender)) = (self.stage_out.render.as_mut(), self.stage_out.sender.as_ref()) else {
+        let (Some(render), Some(sender)) = (
+            self.stage_out.render.as_mut(),
+            self.stage_out.sender.as_ref(),
+        ) else {
             return;
         };
         if let Some(px) = render.collect() {

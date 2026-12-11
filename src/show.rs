@@ -346,7 +346,7 @@ impl Show {
             }
         }
         let text = serde_json::to_string_pretty(&s).map_err(|e| e.to_string())?;
-        std::fs::write(file, text).map_err(|e| format!("{}: {e}", file.display()))
+        write_atomic(file, text.as_bytes()).map_err(|e| format!("{}: {e}", file.display()))
     }
 
     /// Line the slide settings up with the slides of the (possibly edited)
@@ -379,6 +379,31 @@ impl Show {
 }
 
 /// `HH:MM:SS:FF` (also `HH:MM:SS.FF`, `MM:SS:FF`) to seconds.
+/// Write `data` to `path` so that a crash or power cut leaves either the old
+/// file or the new one, never a cut-off one: a temporary file next to it,
+/// flushed to disk, then renamed over it.
+pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let tmp = dir.join(format!(".{name}.tmp-{}", std::process::id()));
+    let written = std::fs::File::create(&tmp).and_then(|mut f| {
+        f.write_all(data)?;
+        f.sync_all()
+    });
+    if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Ok(d) = std::fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
+    Ok(())
+}
+
 pub fn parse_tc(s: &str, fps: f64) -> Option<f64> {
     let parts: Vec<f64> = s
         .trim()
@@ -546,6 +571,19 @@ impl Player {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_atomic_write_replaces_the_file_and_leaves_no_temp_behind() {
+        let d = std::env::temp_dir().join(format!("lantern-atomic-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("show.lantern");
+        write_atomic(&f, b"old").unwrap();
+        write_atomic(&f, b"new").unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"new");
+        let names: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().collect();
+        assert_eq!(names.len(), 1);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn more_displays_follow_the_main_one() {

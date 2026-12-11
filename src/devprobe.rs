@@ -100,7 +100,10 @@ mod tests {
         for round in 0..3 {
             let t = std::time::Instant::now();
             let (o, i) = (super::outputs().len(), super::inputs().len());
-            println!("round {round}: {o} outputs, {i} inputs in {:?}", t.elapsed());
+            println!(
+                "round {round}: {o} outputs, {i} inputs in {:?}",
+                t.elapsed()
+            );
         }
     }
 }

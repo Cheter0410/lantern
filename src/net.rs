@@ -32,7 +32,12 @@ impl Net {
 
     /// Keep the announcements in line (cheap; call every frame).
     /// `web_port`: the web remote, announced as `http://lantern.local:<port>`.
-    pub fn update(&mut self, osc_port: Option<u16>, rtp: Option<(String, u16)>, web_port: Option<u16>) {
+    pub fn update(
+        &mut self,
+        osc_port: Option<u16>,
+        rtp: Option<(String, u16)>,
+        web_port: Option<u16>,
+    ) {
         if self.at.elapsed() < Duration::from_millis(250) {
             return;
         }

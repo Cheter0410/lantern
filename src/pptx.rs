@@ -417,6 +417,82 @@ mod tests {
         );
     }
 
+    /// A presentation saved by a broken program or cut off in a copy is
+    /// refused or read as far as it goes, never a crash.
+    #[test]
+    fn damaged_presentations_never_panic() {
+        use std::io::{Read, Write};
+        let dir = std::env::temp_dir().join(format!("lantern-damaged-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut rng = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        for name in ["demo.pptx", "video.pptx"] {
+            let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("testdata")
+                .join(name);
+            let bytes = std::fs::read(&src).unwrap();
+            let mut z = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+            let mut parts = Vec::new();
+            for i in 0..z.len() {
+                let mut f = z.by_index(i).unwrap();
+                let mut data = Vec::new();
+                f.read_to_end(&mut data).unwrap();
+                parts.push((f.name().to_string(), data));
+            }
+            let texts: Vec<usize> = (0..parts.len())
+                .filter(|i| parts[*i].0.ends_with(".xml") || parts[*i].0.ends_with(".rels"))
+                .collect();
+            for round in 0..150 {
+                let mut parts = parts.clone();
+                for _ in 0..1 + next() % 3 {
+                    let i = texts[(next() % texts.len() as u64) as usize];
+                    let data = &mut parts[i].1;
+                    if data.is_empty() {
+                        continue;
+                    }
+                    let at = (next() % data.len() as u64) as usize;
+                    match next() % 4 {
+                        0 => data.truncate(at),
+                        1 => {
+                            let end = (at + 1 + (next() % 200) as usize).min(data.len());
+                            data.drain(at..end);
+                        }
+                        2 => data[at] = b"\"<>/=0x9 "[(next() % 9) as usize],
+                        _ => {
+                            data.splice(at..at, b"\"9999999999999999999\"".iter().copied());
+                        }
+                    }
+                }
+                if next() % 5 == 0 {
+                    let drop = (next() % parts.len() as u64) as usize;
+                    parts.remove(drop);
+                }
+                let file = dir.join(format!("{round}-{name}"));
+                let mut w = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+                let opts = zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Stored);
+                for (n, data) in &parts {
+                    w.start_file(n.as_str(), opts).unwrap();
+                    w.write_all(data).unwrap();
+                }
+                w.finish().unwrap();
+                let _ = read(&file);
+                let _ = std::fs::remove_file(&file);
+            }
+            let cut = dir.join(format!("cut-{name}"));
+            for len in (0..bytes.len()).step_by((bytes.len() / 50).max(1)) {
+                std::fs::write(&cut, &bytes[..len]).unwrap();
+                let _ = read(&cut);
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn reads_the_demo_presentation() {
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/demo.pptx");
