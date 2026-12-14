@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.1
+
+- Web remote and stage page on the suite's design tokens: the same surfaces, text greys and red as the
+  program, nothing under 12 px, smaller radii, headings written normally ("Countdown · stage", "Notes").
+- The flashing stage message stays still when the device asks for less motion; the message itself is
+  shown as before.
+
 ## 1.1.0
 
 - Calmer window on the Showtime Suite's shared design tokens (`ui_kit.rs`, the same file in every suite

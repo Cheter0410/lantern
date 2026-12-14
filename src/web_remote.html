@@ -9,9 +9,9 @@
 <title>Lantern Remote</title>
 <style>
   :root {
-    --bg: #0c0d10; --panel: #14161b; --card: #1c1f26; --line: #2c303a;
-    --text: #e8ebef; --muted: #8a909e; --go: #16a34a; --go-hi: #1cb454;
-    --now: #3b82f6; --next: #22c55e; --red: #ef4444; --red-bg: #3a1416;
+    --bg: #0f1114; --panel: #15181c; --card: #1c1f25; --line: #2d323a;
+    --text: #eceef1; --muted: #a6acb6; --go: #16a34a; --go-hi: #1cb454;
+    --now: #3b82f6; --next: #22c55e; --red: #f0524f; --red-bg: #3a1416;
     --amber: #ffc45c; --amber-bg: #342812;
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -40,9 +40,9 @@
   .title { margin-top: 6px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .sub { color: var(--muted); font-size: 13px; }
   .transport { display: grid; grid-template-columns: 1fr 2.2fr; gap: 10px; margin-top: 14px; }
-  button { font: inherit; color: var(--text); background: var(--card); border: 0; border-radius: 10px;
+  button { font: inherit; color: var(--text); background: var(--card); border: 0; border-radius: 6px;
     padding: 0 12px; min-height: 52px; cursor: pointer; touch-action: manipulation; }
-  button:active { filter: brightness(1.25); transform: scale(.985); }
+  button:active { filter: brightness(1.25); }
   button:disabled { opacity: .45; }
   .go { background: var(--go); color: #fff; min-height: 96px; display: flex; justify-content: space-between;
     align-items: center; padding: 0 20px; }
@@ -54,16 +54,16 @@
   .blackout { background: var(--red-bg); color: var(--red); font-weight: 700; }
   .blackout.on { background: var(--red); color: #fff; }
   .video { background: var(--card); }
-  .section { background: var(--panel); border-radius: 10px; padding: 12px; margin-top: 14px; }
-  .section h2 { font-size: 11px; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; }
+  .section { background: var(--panel); border-radius: 6px; padding: 12px; margin-top: 14px; }
+  .section h2 { font-size: 12px; color: var(--muted); margin: 0 0 8px; }
   .timer { display: flex; align-items: center; gap: 10px; }
   .timer .t { font: 700 30px ui-monospace, Menlo, monospace; flex: 1; }
   .timer button { min-height: 44px; flex: none; }
   .msg { display: flex; gap: 8px; margin-top: 10px; }
   .msg input { flex: 1; min-width: 0; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line);
-    border-radius: 8px; padding: 10px; }
+    border-radius: 6px; padding: 10px; }
   .msg button { min-height: 44px; }
-  .onstage { margin-top: 8px; background: var(--amber-bg); color: var(--amber); border-radius: 8px; padding: 8px 10px; display: none;
+  .onstage { margin-top: 8px; background: var(--amber-bg); color: var(--amber); border-radius: 6px; padding: 8px 10px; display: none;
     justify-content: space-between; align-items: center; gap: 8px; }
   .onstage button { min-height: 34px; background: transparent; color: var(--amber); text-decoration: underline; padding: 0; }
   .notes { white-space: pre-wrap; font-size: 17px; max-height: 40vh; overflow: auto; }
@@ -71,9 +71,9 @@
   details summary { color: var(--muted); cursor: pointer; margin-top: 16px; }
   .reset { background: var(--amber-bg); color: var(--amber); width: 100%; margin-top: 10px; }
   .overlay { position: fixed; inset: 0; background: rgba(8,9,12,.94); display: none; place-items: center; z-index: 9; }
-  .overlay .box { background: var(--panel); border-radius: 14px; padding: 22px; width: min(340px, 90vw); text-align: center; }
+  .overlay .box { background: var(--panel); border-radius: 6px; padding: 22px; width: min(340px, 90vw); text-align: center; }
   .overlay input { font: 600 26px ui-monospace, Menlo, monospace; text-align: center; width: 100%; margin: 14px 0;
-    padding: 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); letter-spacing: .3em; }
+    padding: 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); letter-spacing: .3em; }
   .overlay button { width: 100%; background: var(--amber); color: #000; font-weight: 700; }
   .stagelink { color: var(--muted); font-size: 13px; text-decoration: none; border: 1px solid var(--line);
     border-radius: 6px; padding: 3px 8px; }
@@ -93,7 +93,7 @@
     details summary { margin-top: 10px; }
   }
   .lost { position: fixed; left: 14px; right: 14px; bottom: max(14px, env(safe-area-inset-bottom)); background: var(--red);
-    color: #fff; border-radius: 10px; padding: 10px 14px; display: none; font-weight: 600; }
+    color: #fff; border-radius: 6px; padding: 10px 14px; display: none; font-weight: 600; }
 </style>
 </head>
 <body>
@@ -135,7 +135,7 @@
 <div class="right">
 
 <div class="section">
-  <h2>COUNTDOWN · STAGE</h2>
+  <h2>Countdown · stage</h2>
   <div class="timer">
     <span class="t" id="timer">--:--</span>
     <button id="timerBtn">Start</button>
@@ -149,7 +149,7 @@
 </div>
 
 <div class="section notesSection">
-  <h2>NOTES</h2>
+  <h2>Notes</h2>
   <div class="notes none" id="notes">No notes on this slide</div>
 </div>
 
