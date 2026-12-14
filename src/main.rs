@@ -23,7 +23,9 @@ mod showlog;
 mod stage;
 mod terminal;
 mod testpattern;
+mod theme;
 mod timecode;
+mod ui_kit;
 mod web;
 
 fn main() -> eframe::Result<()> {
@@ -40,7 +42,7 @@ fn main() -> eframe::Result<()> {
         .with_title("Lantern")
         .with_app_id("lantern")
         .with_inner_size([1400.0, 860.0])
-        .with_min_inner_size([900.0, 600.0])
+        .with_min_inner_size(MIN_SIZE)
         .with_drag_and_drop(true);
     if let Ok(img) = image::load_from_memory(include_bytes!("../assets/icon.png")) {
         let img = img.to_rgba8();
@@ -51,12 +53,36 @@ fn main() -> eframe::Result<()> {
             height: h,
         });
     }
+    // Where the window was last time (next to the settings).
+    let window = ui_kit::window::Keeper::load(
+        app::settings_file().and_then(|f| Some(f.parent()?.join("window.txt"))),
+        MIN_SIZE,
+    );
+    let viewport = window.restore(viewport);
     eframe::run_native(
         "Lantern",
         eframe::NativeOptions {
             viewport,
             ..Default::default()
         },
-        Box::new(|cc| Ok(Box::new(app::App::new(&cc.egui_ctx, open)))),
+        Box::new(|cc| Ok(Box::new(Window(app::App::new(&cc.egui_ctx, open), window)))),
     )
+}
+
+/// The smallest the main window gets.
+const MIN_SIZE: [f32; 2] = [900.0, 600.0];
+
+/// The app, and where its window is (saved on exit).
+struct Window(app::App, ui_kit::window::Keeper);
+
+impl eframe::App for Window {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.0.ui(ui, frame);
+        self.1.track(ui.ctx());
+        ui_kit::focus_ring(ui.ctx());
+    }
+
+    fn on_exit(&mut self) {
+        self.1.write(true);
+    }
 }

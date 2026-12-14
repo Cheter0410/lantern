@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.1.0
+
+- Calmer window on the Showtime Suite's shared design tokens (`ui_kit.rs`, the same file in every suite
+  app; Lantern's colours now live in `theme.rs`): one set of surfaces, text greys and status colours
+  with WCAG AA contrast, small radii, nothing under 12 px.
+- Warnings (output stopped, timecode off, LibreOffice or FFmpeg missing, no MIDI) use the suite's warning
+  colour instead of Lantern's amber, so amber only means "selected" or "Lantern".
+- Section labels and captions are written normally instead of in capitals ("Notes", "Recent shows",
+  "Output health", "Time of day"). The words on the live screens (LIVE, NEXT, BLACKOUT …) stay.
+- The window opens where it was closed, at its last size (not on a monitor that is gone).
+- With the keyboard (Tab) the focused control gets a visible ring; animations follow the system's
+  "reduce motion". Buttons still keep their size on hover.
+- New UI test (slow, `cargo test -- --ignored every_size`): start screen, Edit and Live at the minimum
+  size, 1280×720, 1920×1080 and 2560×1440, each at 100, 150 and 200 % scaling.
+- Playback, outputs, timecode and the web remote are unchanged.
+
 ## 1.0.4
 
 - **Saving is crash-safe**: the show file and the settings are written to a temporary file, flushed to disk and renamed over the old one. A crash or power cut during saving no longer leaves a cut-off show file.

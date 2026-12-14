@@ -17,34 +17,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-const BG: Color32 = Color32::from_rgb(12, 13, 16);
-const PANEL: Color32 = Color32::from_rgb(20, 22, 27);
-const CARD: Color32 = Color32::from_rgb(28, 31, 38);
-const LINE: Color32 = Color32::from_rgb(44, 48, 58);
-const TEXT: Color32 = Color32::from_rgb(232, 235, 239);
-const MUTED: Color32 = Color32::from_rgb(138, 144, 158);
-// Colour meaning as in Show Master: next = green, on air / running = blue,
-// Live mode = red, Edit mode = blue, error = red.
-/// Good / connected (status dots).
-const OK: Color32 = Color32::from_rgb(34, 197, 94);
-/// The next slide.
-const NEXT: Color32 = Color32::from_rgb(34, 197, 94);
-const NEXT_BG: Color32 = Color32::from_rgb(20, 60, 36);
-/// The slide on the output.
-const CURRENT: Color32 = Color32::from_rgb(59, 130, 246);
-const CURRENT_BG: Color32 = Color32::from_rgb(23, 42, 82);
-const GO: Color32 = Color32::from_rgb(22, 163, 74);
-const MODE_LIVE: Color32 = Color32::from_rgb(220, 38, 38);
-const MODE_EDIT: Color32 = Color32::from_rgb(37, 99, 235);
-const TC: Color32 = Color32::from_rgb(96, 165, 250);
-const DANGER: Color32 = Color32::from_rgb(239, 68, 68);
-/// Blackout and Reset: each with its own tint, so they can't be mixed up.
-const BLACKOUT_BG: Color32 = Color32::from_rgb(58, 20, 22);
-const RESET_BG: Color32 = Color32::from_rgb(52, 40, 18);
-const AMBER: Color32 = Color32::from_rgb(255, 196, 92);
-const HOVER: Color32 = Color32::from_rgb(26, 29, 35);
-/// Background of the clock cells.
-const CLOCK_BG: Color32 = Color32::from_rgb(10, 11, 14);
+pub(crate) use crate::theme::*;
 
 /// App settings kept between starts.
 #[derive(serde::Serialize, serde::Deserialize, Default)]
@@ -69,7 +42,7 @@ fn set_test_config(dir: PathBuf) {
     TEST_CONFIG.with(|c| *c.borrow_mut() = Some(dir));
 }
 
-fn settings_file() -> Option<PathBuf> {
+pub(crate) fn settings_file() -> Option<PathBuf> {
     #[cfg(test)]
     {
         let d = TEST_CONFIG.with(|c| c.borrow().clone()).unwrap_or_else(|| {
@@ -1174,7 +1147,7 @@ impl App {
                 r.center() + Vec2::new(0.0, 14.0),
                 egui::Align2::CENTER_CENTER,
                 what,
-                egui::FontId::proportional(11.5),
+                egui::FontId::proportional(12.0),
                 ink,
             );
         }
@@ -1347,7 +1320,7 @@ impl App {
                         pos2(x, y),
                         egui::Align2::LEFT_TOP,
                         meta,
-                        egui::FontId::proportional(11.5),
+                        egui::FontId::proportional(12.0),
                         mc,
                     );
                     x = r.right() + 8.0;
@@ -1361,7 +1334,7 @@ impl App {
                             } else {
                                 format!("{n} builds")
                             },
-                            egui::FontId::proportional(11.5),
+                            egui::FontId::proportional(12.0),
                             AMBER,
                         );
                         x = r.right() + 8.0;
@@ -1371,7 +1344,7 @@ impl App {
                             pos2(x, y),
                             egui::Align2::LEFT_TOP,
                             "Note",
-                            egui::FontId::proportional(11.5),
+                            egui::FontId::proportional(12.0),
                             MUTED,
                         );
                     }
@@ -1591,7 +1564,7 @@ impl App {
                 ui.set_width(ui.available_width());
                 let stage_row = if stage_on { 72.0 } else { 0.0 };
                 ui.set_min_height((ui.available_height() - 28.0 - stage_row).max(40.0));
-                ui.label(RichText::new("NOTES").small().strong().color(MUTED));
+                ui.label(RichText::new("Notes").small().color(MUTED));
                 ui.add_space(4.0);
                 // Leave room for the stage row below.
                 let max = (ui.available_height() - stage_row - 14.0).max(24.0);
@@ -1666,7 +1639,7 @@ impl App {
                     r.fps.round(),
                     if r.running { "" } else { " STOPPED" }
                 ),
-                if r.running { OK } else { AMBER },
+                if r.running { OK } else { WARN },
                 r.running,
             ),
         };
@@ -1829,7 +1802,7 @@ impl App {
                     ui.label(
                         RichText::new("The timecode input is off (Settings › Timecode).")
                             .small()
-                            .color(AMBER),
+                            .color(WARN),
                     );
                 }
             }
@@ -2209,7 +2182,7 @@ impl App {
                     });
                 ui.add_space(6.0);
                 if self.midi_ports.is_empty() {
-                    ui.label(RichText::new("No MIDI input on this computer.").color(AMBER));
+                    ui.label(RichText::new("No MIDI input on this computer.").color(WARN));
                 }
                 ui.label(
                     RichText::new(
@@ -2291,7 +2264,7 @@ impl App {
                     "Network discovery disturbed: {p} – enter the IP address instead."
                 ))
                 .small()
-                .color(AMBER),
+                .color(WARN),
             );
         }
         self.settings_web(ui);
@@ -2347,7 +2320,7 @@ impl App {
                     RichText::new(
                         "Not installed – needed for PowerPoint files (PDFs work without it).",
                     )
-                    .color(AMBER),
+                    .color(WARN),
                 );
             }
         }
@@ -2363,7 +2336,7 @@ impl App {
                     RichText::new(
                         "Not found – slides with a video show its first frame. The Lantern packages ship FFmpeg; otherwise install it (e.g. brew install ffmpeg).",
                     )
-                    .color(AMBER),
+                    .color(WARN),
                 );
             }
         }
@@ -2446,12 +2419,8 @@ impl App {
         let ctx = ui.ctx().clone();
         if self.office_found.is_none() {
             let st = self.install.lock().map(|s| s.clone()).unwrap_or_default();
-            banner(ui, AMBER, |ui| {
-                ui.label(
-                    RichText::new("LibreOffice is missing")
-                        .strong()
-                        .color(AMBER),
-                );
+            banner(ui, WARN, |ui| {
+                ui.label(RichText::new("LibreOffice is missing").strong().color(WARN));
                 ui.label("– needed to open PowerPoint files exactly as they look.");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if st.running {
@@ -2472,7 +2441,7 @@ impl App {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("Install now").strong().color(Color32::BLACK),
+                                    RichText::new("Install now").strong().color(ON_AMBER),
                                 )
                                 .fill(AMBER),
                             )
@@ -2499,7 +2468,7 @@ impl App {
                 .values()
                 .find_map(|c| c.as_ref().err().cloned())
                 .unwrap_or_default();
-            banner(ui, AMBER, |ui| {
+            banner(ui, WARN, |ui| {
                 ui.label(
                     RichText::new(if video_errors == 1 {
                         "1 video can't play:".to_string()
@@ -2507,7 +2476,7 @@ impl App {
                         format!("{video_errors} videos can't play:")
                     })
                     .strong()
-                    .color(AMBER),
+                    .color(WARN),
                 );
                 ui.label(first);
             });
@@ -2601,7 +2570,7 @@ impl App {
                         RichText::new("Open presentation")
                             .size(17.0)
                             .strong()
-                            .color(Color32::BLACK),
+                            .color(ON_AMBER),
                     )
                     .fill(AMBER)
                     .corner_radius(8)
@@ -2773,7 +2742,7 @@ fn clock_cell(
     let cap = p.text(
         rect.min + Vec2::new(pad, 7.0),
         egui::Align2::LEFT_TOP,
-        caption.to_uppercase(),
+        caption,
         egui::FontId::proportional(12.0),
         accent.unwrap_or(MUTED),
     );
@@ -2804,7 +2773,7 @@ fn badge(
     color: Color32,
 ) -> egui::Response {
     let font = egui::FontId::proportional(11.0);
-    let fg = if on { Color32::BLACK } else { color };
+    let fg = if on { ON_AMBER } else { color };
     let g = ui.painter().layout_no_wrap(text.to_string(), font, fg);
     let size = g.size() + Vec2::new(10.0, 3.0);
     let r = Rect::from_min_size(pos2(right - size.x, center_y - size.y / 2.0), size);
@@ -2964,12 +2933,7 @@ fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(
 /// A small heading with some room above.
 fn section(ui: &mut egui::Ui, text: &str) {
     ui.add_space(14.0);
-    ui.label(
-        RichText::new(text.to_uppercase())
-            .small()
-            .strong()
-            .color(MUTED),
-    );
+    ui.label(RichText::new(text).small().color(MUTED));
     ui.add_space(2.0);
 }
 
@@ -2992,34 +2956,7 @@ fn clock() -> String {
 }
 
 fn style(ctx: &egui::Context) {
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = BG;
-    v.window_fill = PANEL;
-    v.override_text_color = Some(TEXT);
-    v.widgets.inactive.weak_bg_fill = CARD;
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(42, 46, 56);
-    v.widgets.active.weak_bg_fill = Color32::from_rgb(54, 59, 71);
-    v.selection.bg_fill = Color32::from_rgb(120, 86, 20);
-    // Buttons keep their size on hover and press: no outline appears (egui
-    // makes room for it by shrinking the inside), hover only lightens the fill.
-    for w in [
-        &mut v.widgets.inactive,
-        &mut v.widgets.hovered,
-        &mut v.widgets.active,
-        &mut v.widgets.open,
-    ] {
-        w.expansion = 0.0;
-        w.bg_stroke = Stroke::NONE;
-    }
-    ctx.set_visuals(v);
-    let mut s = (*ctx.global_style()).clone();
-    s.spacing.button_padding = Vec2::new(12.0, 6.0);
-    s.spacing.item_spacing = Vec2::new(8.0, 6.0);
-    // Small print stays readable from a step away.
-    if let Some(f) = s.text_styles.get_mut(&egui::TextStyle::Small) {
-        f.size = 12.0;
-    }
-    ctx.set_global_style(s);
+    crate::theme::apply(ctx);
 }
 
 impl eframe::App for App {

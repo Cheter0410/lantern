@@ -168,7 +168,7 @@ impl App {
                     .show(ui, |ui| {
                         ui.set_width(420.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("OUTPUT HEALTH").small().strong().color(MUTED));
+                            ui.label(RichText::new("Output health").small().color(MUTED));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if ui.small_button("Close").clicked() {
                                     close = true;

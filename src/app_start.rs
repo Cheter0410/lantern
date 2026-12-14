@@ -249,7 +249,7 @@ impl App {
             .size(12.5)
             .color(MUTED),
         );
-        ui.label(RichText::new(crate::ndi::TRADEMARK).size(10.5).color(MUTED));
+        ui.label(RichText::new(crate::ndi::TRADEMARK).size(12.0).color(MUTED));
         ui.add_space((inner.height() * 0.07).clamp(18.0, 56.0));
 
         if let Some(e) = self.start.error.clone() {
@@ -336,8 +336,8 @@ impl App {
         ui.add_space(30.0);
         let width = 3.0 * w + 2.0 * gap;
         ui.label(
-            RichText::new("RECENT SHOWS")
-                .size(11.5)
+            RichText::new("Recent shows")
+                .size(12.0)
                 .strong()
                 .color(MUTED),
         );
@@ -480,7 +480,7 @@ impl App {
             ui.add_space(6.0);
             let r = ui.add_enabled(
                 problem.is_none(),
-                egui::Button::new(RichText::new(ok).size(15.0).strong().color(Color32::BLACK))
+                egui::Button::new(RichText::new(ok).size(15.0).strong().color(ON_AMBER))
                     .fill(AMBER)
                     .corner_radius(8)
                     .min_size(Vec2::new(200.0, 38.0)),
@@ -611,8 +611,8 @@ impl App {
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_default();
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("SETUP").size(11.5).strong().color(AMBER));
-                    ui.label(RichText::new(&name).size(11.5).strong().color(MUTED));
+                    ui.label(RichText::new("Setup").size(12.0).color(AMBER));
+                    ui.label(RichText::new(&name).size(12.0).strong().color(MUTED));
                 });
                 ui.add_space(10.0);
                 steps_bar(ui, step);
@@ -792,7 +792,7 @@ impl App {
                 RichText::new(text.to_string())
                     .size(15.0)
                     .strong()
-                    .color(if primary { Color32::BLACK } else { TEXT }),
+                    .color(if primary { ON_AMBER } else { TEXT }),
             )
             .corner_radius(8)
             .min_size(Vec2::new(130.0, 38.0));
@@ -899,7 +899,7 @@ fn action_card(
             Color32::from_rgb(40, 44, 54)
         },
     );
-    let ink = if primary { Color32::BLACK } else { TEXT };
+    let ink = if primary { ON_AMBER } else { TEXT };
     draw_icon(p, tile.shrink(11.0), icon, ink);
     p.text(
         rect.min + Vec2::new(20.0, 78.0),

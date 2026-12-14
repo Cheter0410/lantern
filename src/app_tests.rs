@@ -1299,3 +1299,87 @@ fn builds_come_one_click_after_the_other() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// What the screen reader sees: text, its rectangle in points, whether it is a label.
+fn drawn(h: &Harness<'static, App>, scale: f32) -> Vec<(String, egui::Rect, bool)> {
+    use egui_kittest::kittest::NodeT;
+    let mut out = Vec::new();
+    for node in h.root().children_recursive() {
+        let n = node.accesskit_node();
+        let Some(b) = n.bounding_box() else { continue };
+        let text = n
+            .label()
+            .or_else(|| n.value())
+            .unwrap_or_default()
+            .to_string();
+        if text.is_empty() {
+            continue;
+        }
+        let rect = egui::Rect::from_min_max(
+            egui::pos2(b.x0 as f32 / scale, b.y0 as f32 / scale),
+            egui::pos2(b.x1 as f32 / scale, b.y1 as f32 / scale),
+        );
+        out.push((text, rect, format!("{:?}", n.role()) == "Label"));
+    }
+    out
+}
+
+/// The start screen and a show in Edit and Live at the minimum size, 1280×720, 1920×1080 and
+/// 2560×1440, each at 100, 150 and 200 % display scaling: nothing cut off, no texts on each other.
+/// Slow (about two hours): `cargo test -- --ignored every_size`.
+#[test]
+#[ignore]
+fn every_size_and_scaling_fits() {
+    let dir = temp_dir("sizes");
+    let mut problems = Vec::new();
+    for (w, h) in [
+        (900.0, 600.0),
+        (1280.0, 720.0),
+        (1920.0, 1080.0),
+        (2560.0, 1440.0),
+    ] {
+        for scale in [1.0f32, 1.5, 2.0] {
+            let size = [(w / scale).max(900.0), (h / scale).max(600.0)];
+            let name = format!("size-{}x{}@{scale}", size[0] as u32, size[1] as u32);
+            let mut check = |h: &mut Harness<'static, App>, page: &str| {
+                let window = h.ctx.content_rect();
+                let mut items = drawn(h, scale);
+                // The short notice after loading fades out by itself; it may lie over the notes.
+                items.retain(|i| !i.0.contains(" loaded – "));
+                assert!(items.len() > 5, "{page}: only {} texts seen", items.len());
+                for p in crate::ui_kit::layout_problems(window, &items) {
+                    problems.push(format!("{name} {page}: {p}"));
+                }
+                Shots(std::env::var_os("LANTERN_SHOTS").map(PathBuf::from))
+                    .take(h, &format!("{name}-{page}"));
+            };
+            let build = |file: Option<PathBuf>| {
+                let mut b = Harness::builder()
+                    .with_size(egui::vec2(size[0], size[1]))
+                    .with_pixels_per_point(scale);
+                if std::env::var_os("LANTERN_SHOTS").is_some() {
+                    b = b.wgpu();
+                }
+                b.build_eframe(move |cc| App::new(&cc.egui_ctx, file))
+            };
+            let mut h = build(None);
+            h.state_mut().settings = super::Settings::default();
+            h.run_steps(3);
+            check(&mut h, "start");
+            // Closing a window here waits minutes for its threads; the test process ends them.
+            std::mem::forget(h);
+            let file = dir.join("show.pdf");
+            std::fs::write(&file, pdf(3)).expect("write pdf");
+            let mut h = build(Some(file));
+            run_until(&mut h, "the slides", |a| {
+                a.slides.len() == 3 && a.thumbs.len() == 3
+            });
+            check(&mut h, "edit");
+            h.get_by_label("Live").click();
+            h.run_steps(3);
+            check(&mut h, "live");
+            std::mem::forget(h);
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
