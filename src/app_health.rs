@@ -80,6 +80,39 @@ impl App {
         if let Some(i) = fresh.iter().max_by_key(|i| i.level) {
             self.note(format!("Problem: {}", i.title));
         }
+        self.tell_pulse();
+    }
+
+    /// How it looks here, for Pulse (see `suite_status`).
+    fn tell_pulse(&self) {
+        if !crate::suite_status::on() {
+            return;
+        }
+        let of = |l: Level| {
+            let m = &self.health.monitor.issues;
+            m.iter()
+                .filter(move |i| i.level == l)
+                .map(|i| i.title.clone())
+        };
+        let mut clips: Vec<_> = self.clips.iter().collect();
+        clips.sort_by_key(|(n, _)| **n);
+        let videos = clips
+            .into_iter()
+            .filter_map(|(n, c)| Some(format!("slide {}: {}", n + 1, c.as_ref().err()?)));
+        crate::suite_status::set(crate::suite_status::State {
+            show: Some(self.show_name()).filter(|n| !n.is_empty()),
+            live: self.live(),
+            unsaved: self.saved.as_ref().is_some_and(|s| *s != self.show),
+            errors: of(Level::Error)
+                .chain(self.load_error.clone())
+                .chain(videos)
+                .collect(),
+            warnings: of(Level::Warn).collect(),
+            files: Some(self.show.presentation.clone())
+                .filter(|p| !p.as_os_str().is_empty())
+                .into_iter()
+                .collect(),
+        });
     }
 
     /// The badge in the top bar (nothing while all is well).

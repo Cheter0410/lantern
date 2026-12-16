@@ -60,7 +60,7 @@ impl App {
         ))
     }
 
-    fn show_name(&self) -> String {
+    pub(super) fn show_name(&self) -> String {
         self.show
             .presentation
             .file_name()

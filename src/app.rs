@@ -3048,6 +3048,8 @@ impl eframe::App for App {
         self.update_stage_ndi(frame);
         if self.screen == start::Screen::Main {
             self.update_health();
+        } else {
+            crate::suite_status::set(Default::default());
         }
         self.autosave();
         self.output_window(&ctx);

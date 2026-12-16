@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0
+
+- Tells Pulse how it is doing: the open show, whether it runs live, and what does not work right now, such as
+  a missing file. A small status file in the user's data folder is written every two seconds on a thread of
+  its own; Pulse Agent on this computer reads it. Nothing goes out to the network from here.
+
 ## 1.1.1
 
 - Web remote and stage page on the suite's design tokens: the same surfaces, text greys and red as the

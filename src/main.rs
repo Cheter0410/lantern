@@ -21,6 +21,7 @@ mod show;
 mod showfolder;
 mod showlog;
 mod stage;
+mod suite_status;
 mod terminal;
 mod testpattern;
 mod theme;
@@ -59,6 +60,7 @@ fn main() -> eframe::Result<()> {
         MIN_SIZE,
     );
     let viewport = window.restore(viewport);
+    suite_status::start("Lantern", env!("CARGO_PKG_VERSION"));
     eframe::run_native(
         "Lantern",
         eframe::NativeOptions {
