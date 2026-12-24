@@ -6,6 +6,8 @@ use crate::office::{self, InstallState};
 use crate::osc::{self, Command};
 use crate::pptx::{self, SlideInfo, Transition};
 use crate::show::{self, Chase, Player, Resolution, Show, TcSource, TransitionCfg, Trigger};
+use crate::ui_buttons::{self, button, icon_only, Icon};
+use crate::ui_kit::{self, mix, Status};
 use crate::{audio, builds, media, ndi, net, timecode};
 use egui::{
     pos2, Align, Color32, CornerRadius, Frame, Key, Layout, Margin, Rect, RichText, Sense, Stroke,
@@ -1089,120 +1091,135 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        ui.horizontal_centered(|ui| {
-            ui.label(RichText::new("Lantern").size(18.0).strong().color(AMBER));
-            ui.add_space(10.0);
-            if self.live() {
-                ui.label(
-                    RichText::new(" LIVE ")
-                        .strong()
-                        .size(15.0)
-                        .color(Color32::WHITE)
-                        .background_color(MODE_LIVE),
-                );
-                ui.add_space(6.0);
+        // Narrow: the symbols alone (the word is their tooltip).
+        let roomy = ui.available_width() > 1180.0;
+        let tool = |icon, text: &str| {
+            if roomy {
+                button(icon, text).quiet()
+            } else {
+                icon_only(icon, text).quiet()
             }
-            // Test picture on: said in the bar (nothing below moves).
-            self.test_badge(ui);
-            if self.deck.is_some() || self.loading.is_some() {
-                let name = self
-                    .show
-                    .presentation
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                ui.add(egui::Label::new(RichText::new(name).strong()).truncate());
-                if !self.slides.is_empty() {
-                    ui.label(RichText::new(format!("{} slides", self.slides.len())).color(MUTED));
-                }
+        };
+        // The right side first: a long file name then gives way, not the buttons.
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui
+                .add(tool(Icon::Settings, "Settings").selected(self.settings_open))
+                .on_hover_text("Outputs, timecode, network (Ctrl/Cmd+,)")
+                .clicked()
+            {
+                self.settings_open = !self.settings_open;
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add(flat_button("Settings"))
-                    .on_hover_text("Outputs, timecode, network (Ctrl/Cmd+,)")
+            if ui
+                .add(tool(Icon::List, "Log").selected(self.log.open))
+                .on_hover_text(
+                    "Show log: every cue, blackout, video, problem and note (Ctrl/Cmd+L)",
+                )
+                .clicked()
+            {
+                self.log.open = !self.log.open;
+            }
+            if !self.live()
+                && ui
+                    .add(tool(Icon::Grid, "Shows"))
+                    .on_hover_text("Back to the start screen: new, open, migrate")
                     .clicked()
-                {
-                    self.settings_open = !self.settings_open;
-                }
-                self.log_button(ui);
-                if !self.live()
-                    && ui
-                        .add(flat_button("Shows"))
-                        .on_hover_text("Back to the start screen: new, open, migrate")
-                        .clicked()
-                {
-                    self.back_to_start();
-                }
-                if !self.live()
-                    && ui
-                        .add(flat_button("Open"))
-                        .on_hover_text("PowerPoint, Keynote, OpenDocument or PDF (Ctrl/Cmd+O)")
-                        .clicked()
-                {
-                    self.pick_file(&ctx);
-                }
+            {
+                self.back_to_start();
+            }
+            if !self.live()
+                && ui
+                    .add(tool(Icon::Folder, "Open"))
+                    .on_hover_text("PowerPoint, Keynote, OpenDocument or PDF (Ctrl/Cmd+O)")
+                    .clicked()
+            {
+                self.pick_file(&ctx);
+            }
+            ui.add_space(4.0);
+            let mut live = self.live();
+            mode_switch(ui, &mut live);
+            self.set_live(live);
+            ui.add_space(8.0);
+            if !self.live() && roomy {
+                ui.label(RichText::new(clock()).monospace().size(15.0).color(MUTED));
                 ui.add_space(4.0);
-                let mut live = self.live();
-                mode_switch(ui, &mut live);
-                self.set_live(live);
-                ui.add_space(12.0);
-                if !self.live() {
-                    ui.label(RichText::new(clock()).monospace().size(15.0).color(MUTED));
+            }
+            // Outputs and timecode: a shape and a word each.
+            if self.show.output.ndi {
+                let ok = self.ndi.is_some();
+                status(ui, "NDI", if ok { OK } else { DANGER }).on_hover_text(
+                    self.ndi_error.clone().unwrap_or_else(|| {
+                        let who = match self.ndi.as_ref().and_then(|n| n.receivers()) {
+                            Some(1) => " · 1 receiver".to_string(),
+                            Some(n) => format!(" · {n} receivers"),
+                            None => String::new(),
+                        };
+                        format!("Sending as \"{}\"{who}", self.ndi_name())
+                    }),
+                );
+            }
+            let on: Vec<String> = self
+                .show
+                .output
+                .displays()
+                .into_iter()
+                .filter(|d| self.display(*d).is_some())
+                .map(|d| (d + 1).to_string())
+                .collect();
+            match on.len() {
+                0 => {}
+                1 => {
+                    status(ui, &format!("Display {}", on[0]), OK);
                 }
-                ui.add_space(8.0);
-                // Outputs and timecode, as quiet status dots.
-                if self.show.output.ndi {
-                    let ok = self.ndi.is_some();
-                    status(ui, "NDI", if ok { OK } else { DANGER }).on_hover_text(
-                        self.ndi_error.clone().unwrap_or_else(|| {
-                            let who = match self.ndi.as_ref().and_then(|n| n.receivers()) {
-                                Some(1) => " · 1 receiver".to_string(),
-                                Some(n) => format!(" · {n} receivers"),
-                                None => String::new(),
-                            };
-                            format!("Sending as \"{}\"{who}", self.ndi_name())
-                        }),
-                    );
+                _ => {
+                    status(ui, &format!("Displays {}", on.join(", ")), OK)
+                        .on_hover_text("The same picture on each");
                 }
-                let on: Vec<String> = self
-                    .show
-                    .output
-                    .displays()
-                    .into_iter()
-                    .filter(|d| self.display(*d).is_some())
-                    .map(|d| (d + 1).to_string())
-                    .collect();
-                match on.len() {
-                    0 => {}
-                    1 => {
-                        status(ui, &format!("Display {}", on[0]), OK);
-                    }
-                    _ => {
-                        status(ui, &format!("Displays {}", on.join(", ")), OK)
-                            .on_hover_text("The same picture on each");
-                    }
-                }
-                // Problems (display gone, no NDI receiver, timecode
-                // stopped, sound device gone): a badge with the list.
-                ui.add_space(6.0);
-                self.health_badge(ui);
-                if self.show.timecode.source != TcSource::Off && !self.live() {
-                    let (text, color) = match self.tc.reading() {
-                        None => ("--:--:--:--".to_string(), MUTED),
-                        Some(r) => (
-                            show::format_tc(r.secs, r.fps),
-                            if r.running { TC } else { MUTED },
-                        ),
-                    };
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(text)
-                            .monospace()
-                            .size(15.0)
-                            .strong()
-                            .color(color),
-                    )
+            }
+            let tc = self.show.timecode.source != TcSource::Off && !self.live();
+            // Problems (display gone, no NDI receiver, timecode stopped, sound device gone): a
+            // badge with the list. It leaves room for what stands left of it.
+            let keep = 90.0 + if tc { 110.0 } else { 0.0 } + if self.test.on { 300.0 } else { 0.0 };
+            self.health_badge(ui, keep);
+            if tc {
+                let (text, color) = match self.tc.reading() {
+                    None => ("--:--:--:--".to_string(), MUTED),
+                    Some(r) => (
+                        show::format_tc(r.secs, r.fps),
+                        if r.running { TC } else { MUTED },
+                    ),
+                };
+                ui.add_space(4.0);
+                ui.label(RichText::new(text).monospace().size(15.0).color(color))
                     .on_hover_text(self.tc.status());
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.label(RichText::new("Lantern").size(17.0).color(AMBER));
+                ui.add_space(4.0);
+                // Test picture on: said in the bar (nothing below moves).
+                self.test_badge(ui);
+                if (self.deck.is_some() || self.loading.is_some()) && ui.available_width() > 60.0 {
+                    let name = self.show_name();
+                    let count = match self.slides.len() {
+                        0 => String::new(),
+                        1 => "1 slide".to_string(),
+                        n => format!("{n} slides"),
+                    };
+                    let room = ui.available_width();
+                    let count_w = if count.is_empty() || room < 170.0 {
+                        0.0
+                    } else {
+                        80.0
+                    };
+                    ui.scope(|ui| {
+                        ui.set_max_width(room - count_w);
+                        ui.add(
+                            egui::Label::new(RichText::new(name).color(ui_kit::c::TEXT_STRONG))
+                                .truncate(),
+                        );
+                    });
+                    if count_w > 0.0 {
+                        ui.label(RichText::new(count).color(MUTED));
+                    }
                 }
             });
         });
@@ -1226,13 +1243,16 @@ impl App {
             );
         };
         row(ui, &mut |ui| {
-            if ui
-                .add_sized(
-                    [l.go_back, h],
-                    tool_button("GO\u{2212}", None, h).min_size(Vec2::new(l.go_back, h)),
-                )
-                .on_hover_text("One slide back: left arrow, Page Up")
-                .clicked()
+            if show_button(
+                ui,
+                Vec2::new(l.go_back, h),
+                Icon::Previous,
+                ("GO\u{2212}", None),
+                Look::quiet(AMBER),
+                true,
+            )
+            .on_hover_text("One slide back: left arrow, Page Up")
+            .clicked()
             {
                 self.back();
             }
@@ -1255,65 +1275,27 @@ impl App {
     fn go_button(&mut self, ui: &mut egui::Ui, next: Option<(usize, usize)>, w: f32, h: f32) {
         let starts_video = self.go_starts_video();
         let can_go = next.is_some() || starts_video;
-        let (r, go) = ui.allocate_exact_size(
-            Vec2::new(w, h),
-            if can_go {
-                Sense::click()
-            } else {
-                Sense::hover()
-            },
-        );
-        let fill = match (can_go, go.hovered(), go.is_pointer_button_down_on()) {
-            (false, ..) => CARD,
-            (true, _, true) => Color32::from_rgb(21, 128, 61),
-            (true, true, _) => Color32::from_rgb(28, 180, 84),
-            _ => GO,
-        };
-        let ink = if can_go { Color32::WHITE } else { MUTED };
-        ui.painter().rect_filled(r, 8.0, fill);
         let what: String = match next {
             _ if starts_video => "Play video".into(),
             Some(n) => self.cue_label(n),
             None => "End".into(),
         };
-        go.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, can_go, format!("GO+ {what}"))
-        });
-        // Narrow: "GO+" in the middle, what comes under it.
-        if w >= 200.0 {
-            ui.painter().text(
-                r.left_center() + Vec2::new(18.0, 0.0),
-                egui::Align2::LEFT_CENTER,
-                "GO+",
-                egui::FontId::proportional(26.0),
-                ink,
-            );
-            ui.painter().text(
-                r.right_center() - Vec2::new(16.0, 0.0),
-                egui::Align2::RIGHT_CENTER,
-                what,
-                egui::FontId::proportional(14.0),
-                ink,
-            );
-        } else {
-            ui.painter().text(
-                r.center() - Vec2::new(0.0, 7.0),
-                egui::Align2::CENTER_CENTER,
-                "GO+",
-                egui::FontId::proportional(22.0),
-                ink,
-            );
-            ui.painter().text(
-                r.center() + Vec2::new(0.0, 14.0),
-                egui::Align2::CENTER_CENTER,
-                what,
-                egui::FontId::proportional(12.0),
-                ink,
-            );
-        }
-        if go
-            .on_hover_text("Space, right arrow, Page Down or clicker")
-            .clicked()
+        let look = Look {
+            body: GO,
+            block: mix(GO, ui_kit::c::INK, 0.86),
+            mark: GO,
+            word: ui_kit::c::INK,
+        };
+        if show_button(
+            ui,
+            Vec2::new(w, h),
+            Icon::Next,
+            ("GO+", Some(&what)),
+            look,
+            can_go,
+        )
+        .on_hover_text("Space, right arrow, Page Down or clicker")
+        .clicked()
         {
             self.go();
         }
@@ -1322,20 +1304,30 @@ impl App {
     fn blackout_reset(&mut self, ui: &mut egui::Ui, l: &TransportLayout) {
         let h = l.height;
         let bo = self.player.blackout;
-        if ui
-            .add_sized(
-                [l.blackout, h],
-                egui::Button::new(
-                    RichText::new(if bo { "Blackout on" } else { "Blackout" })
-                        .size(15.0)
-                        .strong()
-                        .color(if bo { Color32::WHITE } else { DANGER }),
-                )
-                .fill(if bo { DANGER } else { BLACKOUT_BG })
-                .corner_radius(8),
-            )
-            .on_hover_text("Black picture, the slide stays (key B)")
-            .clicked()
+        let look = if bo {
+            Look {
+                body: MODE_LIVE,
+                block: mix(MODE_LIVE, ui_kit::c::INK, 0.7),
+                mark: Color32::WHITE,
+                word: Color32::WHITE,
+            }
+        } else {
+            Look {
+                block: MODE_LIVE,
+                mark: Color32::WHITE,
+                ..Look::quiet(DANGER)
+            }
+        };
+        if show_button(
+            ui,
+            Vec2::new(l.blackout, h),
+            Icon::EyeOff,
+            (if bo { "Blackout on" } else { "Blackout" }, None),
+            look,
+            true,
+        )
+        .on_hover_text("Black picture, the slide stays (key B)")
+        .clicked()
         {
             self.player.set_blackout(!bo);
         }
@@ -1344,15 +1336,16 @@ impl App {
         let (line, _) = ui.allocate_exact_size(Vec2::new(1.0, h - 14.0), Sense::hover());
         ui.painter().rect_filled(line, 0.0, LINE);
         ui.add_space(l.apart);
-        if ui
-            .add_sized(
-                [l.reset, h],
-                egui::Button::new(RichText::new("Reset").size(15.0).color(AMBER))
-                    .fill(RESET_BG)
-                    .corner_radius(8),
-            )
-            .on_hover_text("Ends the show: back to black before the first slide")
-            .clicked()
+        if show_button(
+            ui,
+            Vec2::new(l.reset, h),
+            Icon::Stop,
+            ("Reset", None),
+            Look::quiet(MUTED),
+            true,
+        )
+        .on_hover_text("Ends the show: back to black before the first slide")
+        .clicked()
         {
             self.goto_by(None, logui::Why::Reset);
         }
@@ -1399,7 +1392,7 @@ impl App {
                     } else {
                         Color32::TRANSPARENT
                     };
-                    p.rect_filled(rect, 6.0, fill);
+                    p.rect_filled(rect, 2.0, fill);
                     let accent = if live {
                         Some(CURRENT)
                     } else if is_next {
@@ -1407,22 +1400,22 @@ impl App {
                     } else {
                         None
                     };
-                    if let Some(c) = accent {
-                        p.rect_filled(
-                            Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())),
-                            CornerRadius::same(2),
-                            c,
-                        );
+                    if let Some(c) = accent.or(sel.then_some(AMBER)) {
+                        ui_kit::row_edge(p, rect, c);
                     }
                     if sel {
-                        p.rect_stroke(rect, 6.0, Stroke::new(1.0, AMBER), egui::StrokeKind::Inside);
+                        p.rect_stroke(rect, 2.0, Stroke::new(1.0, AMBER), egui::StrokeKind::Inside);
                     }
                     p.text(
                         rect.left_top() + Vec2::new(12.0, 8.0),
                         egui::Align2::LEFT_TOP,
                         format!("{}", i + 1),
                         egui::FontId::monospace(12.0),
-                        accent.unwrap_or(MUTED),
+                        if live {
+                            CURRENT_TEXT
+                        } else {
+                            accent.unwrap_or(MUTED)
+                        },
                     );
                     let thumb = Rect::from_min_size(
                         rect.left_top() + Vec2::new(36.0, 7.0),
@@ -1476,6 +1469,24 @@ impl App {
                     };
                     let mut x = tx;
                     let y = rect.top() + 11.0 + gh;
+                    // On air and next also say so, not only by colour.
+                    let state = if live {
+                        Some(("On air", CURRENT_TEXT))
+                    } else if is_next {
+                        Some(("Next", NEXT))
+                    } else {
+                        None
+                    };
+                    if let Some((word, color)) = state {
+                        let r = p.text(
+                            pos2(x, y),
+                            egui::Align2::LEFT_TOP,
+                            word,
+                            egui::FontId::proportional(12.0),
+                            color,
+                        );
+                        x = r.right() + 8.0;
+                    }
                     let r = p.text(
                         pos2(x, y),
                         egui::Align2::LEFT_TOP,
@@ -1495,7 +1506,7 @@ impl App {
                                 format!("{n} builds")
                             },
                             egui::FontId::proportional(12.0),
-                            AMBER,
+                            MUTED,
                         );
                         x = r.right() + 8.0;
                     }
@@ -1551,7 +1562,7 @@ impl App {
         // Live big, next smaller beside it; together at most about half the
         // height, and never so big that the rows below (video bar, GO, notes,
         // the stage row) are pushed out of the window.
-        let below = 60.0 + 70.0 + 110.0 + if self.stage_shown() { 72.0 } else { 0.0 };
+        let below = 64.0 + 82.0 + 134.0 + if self.stage_shown() { 72.0 } else { 0.0 };
         let max_h = (avail.y * 0.5).min(avail.y - below - 30.0).max(120.0);
         let live_w = ((avail.x - gap) * 0.64).min(max_h * aspect).max(160.0);
         let next_w = ((avail.x - gap) * 0.36).min(live_w * 0.62).max(100.0);
@@ -1560,7 +1571,7 @@ impl App {
             ui.vertical(|ui| {
                 ui.set_width(live_w);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("LIVE").small().strong().color(CURRENT));
+                    ui.label(RichText::new("On air").color(CURRENT_TEXT));
                     let what = match self.player.current {
                         Some(c) if self.steps_of(c) > 0 => format!(
                             "Slide {} of {total} · build {}/{}",
@@ -1628,7 +1639,7 @@ impl App {
                 }
                 ui.painter().rect_stroke(
                     r,
-                    4.0,
+                    2.0,
                     Stroke::new(
                         2.0,
                         if self.player.blackout {
@@ -1643,7 +1654,7 @@ impl App {
                     ui.painter().text(
                         r.center(),
                         egui::Align2::CENTER_CENTER,
-                        "BLACKOUT",
+                        "Blackout",
                         egui::FontId::proportional(24.0),
                         DANGER,
                     );
@@ -1653,7 +1664,7 @@ impl App {
             ui.vertical(|ui| {
                 ui.set_width(next_w);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("NEXT").small().strong().color(NEXT));
+                    ui.label(RichText::new("Next").color(NEXT));
                     if let Some(n) = next {
                         ui.label(RichText::new(self.cue_label(n)).small().color(MUTED));
                     }
@@ -1671,7 +1682,7 @@ impl App {
                     None,
                 );
                 ui.painter()
-                    .rect_stroke(r, 4.0, Stroke::new(1.0, NEXT), egui::StrokeKind::Outside);
+                    .rect_stroke(r, 2.0, Stroke::new(1.0, NEXT), egui::StrokeKind::Outside);
                 if next.is_none() {
                     ui.painter().text(
                         r.center(),
@@ -1689,7 +1700,7 @@ impl App {
                         .map(|s| s.title.clone())
                         .unwrap_or_default();
                     if !title.is_empty() {
-                        ui.add(egui::Label::new(RichText::new(title).strong()).truncate());
+                        ui.add(egui::Label::new(RichText::new(title)).truncate());
                     }
                     let cfg = self.show.slides.get(n);
                     let t = match cfg.map(|c| c.trigger).unwrap_or_default() {
@@ -1718,23 +1729,26 @@ impl App {
             .unwrap_or("");
         Frame::new()
             .fill(PANEL)
-            .corner_radius(CornerRadius::same(8))
+            .corner_radius(CornerRadius::same(4))
             .inner_margin(Margin::same(14))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let stage_row = if stage_on { 72.0 } else { 0.0 };
                 ui.set_min_height((ui.available_height() - 28.0 - stage_row).max(40.0));
-                ui.label(RichText::new("Notes").small().color(MUTED));
-                ui.add_space(4.0);
+                heading(ui, "Notes");
+                ui.add_space(2.0);
                 // Leave room for the stage row below.
                 let max = (ui.available_height() - stage_row - 14.0).max(24.0);
-                egui::ScrollArea::vertical().max_height(max).show(ui, |ui| {
-                    if notes.is_empty() {
-                        ui.label(RichText::new("No notes on this slide").color(MUTED));
-                    } else {
-                        ui.label(RichText::new(notes).size(19.0));
-                    }
-                });
+                egui::ScrollArea::vertical()
+                    .max_height(max)
+                    .min_scrolled_height(24.0)
+                    .show(ui, |ui| {
+                        if notes.is_empty() {
+                            ui.label(RichText::new("No notes on this slide").color(MUTED));
+                        } else {
+                            ui.label(RichText::new(notes).size(19.0));
+                        }
+                    });
             });
         if stage_on {
             ui.add_space(8.0);
@@ -1786,8 +1800,8 @@ impl App {
         };
         let free = clock_cell(ui, cells[1], "Timecode", &tc, tc_color, accent, size);
         let (badge_text, badge_color, on) = match (src, reading) {
-            (TcSource::Off, _) => ("OFF".to_string(), MUTED, false),
-            (_, None) => ("NO SIGNAL".to_string(), DANGER, true),
+            (TcSource::Off, _) => ("Off".to_string(), MUTED, false),
+            (_, None) => ("No signal".to_string(), DANGER, true),
             (s, Some(r)) => (
                 format!(
                     "{} {}{}",
@@ -1797,7 +1811,7 @@ impl App {
                         _ => "RTP-MIDI",
                     },
                     r.fps.round(),
-                    if r.running { "" } else { " STOPPED" }
+                    if r.running { "" } else { " stopped" }
                 ),
                 if r.running { OK } else { WARN },
                 r.running,
@@ -1857,12 +1871,12 @@ impl App {
                 ui,
                 free.right(),
                 free.center().y,
-                "WAITS FOR GO",
+                "Waits for GO",
                 true,
                 NEXT,
             );
         } else if paused {
-            badge(ui, free.right(), free.center().y, "PAUSED", true, AMBER);
+            badge(ui, free.right(), free.center().y, "Paused", false, TEXT);
         }
         let m = Rect::from_min_max(
             pos2(cells[4].left() + 12.0, cells[4].bottom() - 12.0),
@@ -1893,10 +1907,13 @@ impl App {
             ui.label(
                 RichText::new(format!("Slide {}", i + 1))
                     .size(17.0)
-                    .strong(),
+                    .color(ui_kit::c::TEXT_STRONG),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(flat_button("Close")).on_hover_text("Esc").clicked() {
+                if ui
+                    .add(icon_only(Icon::Close, "Close (Esc)").quiet().small())
+                    .clicked()
+                {
                     self.selected = None;
                 }
             });
@@ -1911,12 +1928,12 @@ impl App {
             ui.add(
                 egui::Image::new(t)
                     .fit_to_exact_size(Vec2::new(w, w / aspect))
-                    .corner_radius(4),
+                    .corner_radius(2),
             );
         }
         ui.add_space(6.0);
         if ui
-            .add(tool_button("Show now", None, 32.0))
+            .add(button(Icon::Play, "Show now"))
             .on_hover_text("Also: double-click in the list")
             .clicked()
         {
@@ -1927,7 +1944,10 @@ impl App {
         segmented(
             ui,
             &mut cfg.trigger,
-            &[(Trigger::Go, "GO"), (Trigger::Timecode, "Timecode")],
+            &[
+                (Trigger::Go, Icon::Next, "GO"),
+                (Trigger::Timecode, Icon::Clock, "Timecode"),
+            ],
         );
         match cfg.trigger {
             Trigger::Go => {
@@ -1950,7 +1970,7 @@ impl App {
                     );
                     if let Some(r) = reading {
                         if ui
-                            .button("Current TC")
+                            .add(button(Icon::Clock, "Current TC").quiet())
                             .on_hover_text("Take the timecode running right now")
                             .clicked()
                         {
@@ -1973,7 +1993,15 @@ impl App {
             TransitionCfg::Cut => 1,
             TransitionCfg::Fade(_) => 2,
         };
-        segmented(ui, &mut kind, &[(0, "As in file"), (1, "Cut"), (2, "Fade")]);
+        segmented(
+            ui,
+            &mut kind,
+            &[
+                (0, Icon::File, "As in file"),
+                (1, Icon::Right, "Cut"),
+                (2, Icon::Light, "Fade"),
+            ],
+        );
         let mut secs = match cfg.transition {
             TransitionCfg::Fade(s) => s,
             _ => 0.7,
@@ -2021,7 +2049,10 @@ impl App {
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .fixed_size([520.0, 460.0])
+            .fixed_size([
+                700.0f32.min(ctx.content_rect().width() - 60.0),
+                480.0f32.min(ctx.content_rect().height() - 100.0),
+            ])
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .frame(
                 Frame::window(&ctx.global_style())
@@ -2029,59 +2060,55 @@ impl App {
                     .inner_margin(Margin::same(16)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    for (t, label) in [
-                        (SettingsTab::Output, "Output"),
-                        (SettingsTab::Audio, "Audio"),
-                        (SettingsTab::Timecode, "Timecode"),
-                        (SettingsTab::Stage, "Stage"),
-                        (SettingsTab::Network, "Network"),
-                        (SettingsTab::Program, "Program"),
-                    ] {
-                        let on = self.settings_tab == t;
-                        if ui
-                            .add(
-                                egui::Button::new(RichText::new(label).color(if on {
-                                    TEXT
-                                } else {
-                                    MUTED
-                                }))
-                                .fill(if on { CARD } else { Color32::TRANSPARENT })
-                                .stroke(Stroke::NONE),
-                            )
-                            .clicked()
-                        {
-                            self.settings_tab = t;
+                ui.horizontal_top(|ui| {
+                    // The pages, one under the other.
+                    ui.vertical(|ui| {
+                        ui.set_width(SETTINGS_TABS);
+                        for (t, icon, label) in [
+                            (SettingsTab::Output, Icon::Screen, "Output"),
+                            (SettingsTab::Audio, Icon::Sound, "Audio"),
+                            (SettingsTab::Timecode, Icon::Clock, "Timecode"),
+                            (SettingsTab::Stage, Icon::User, "Stage"),
+                            (SettingsTab::Network, Icon::Network, "Network"),
+                            (SettingsTab::Program, Icon::Settings, "Program"),
+                        ] {
+                            let on = self.settings_tab == t;
+                            if ui
+                                .add(button(icon, label).selected(on).min_width(SETTINGS_TABS))
+                                .clicked()
+                            {
+                                self.settings_tab = t;
+                            }
                         }
-                    }
-                });
-                ui.add_space(6.0);
-                ui.separator();
-                ui.add_space(6.0);
-                let live = self.live();
-                if live {
-                    ui.label(
-                        RichText::new(
-                            "Live: view only. Switch to Edit to change anything (Ctrl/Cmd+E).",
-                        )
-                        .color(MODE_LIVE),
-                    );
-                    ui.add_space(6.0);
-                }
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.add_enabled_ui(!live, |ui| match self.settings_tab {
-                            SettingsTab::Output => self.settings_output(ui),
-                            SettingsTab::Timecode => self.settings_timecode(ui),
-                            SettingsTab::Network => self.settings_network(ui),
-                            SettingsTab::Program => self.settings_program(ui),
-                            SettingsTab::Audio => self.settings_audio(ui),
-                            SettingsTab::Stage => self.settings_stage(ui),
-                        });
                     });
+                    ui.add_space(8.0);
+                    ui.vertical(|ui| self.settings_page(ui));
+                });
             });
         self.settings_open = open;
+    }
+
+    fn settings_page(&mut self, ui: &mut egui::Ui) {
+        let live = self.live();
+        if live {
+            ui.label(
+                RichText::new("Live: view only. Switch to Edit to change anything (Ctrl/Cmd+E).")
+                    .color(DANGER),
+            );
+            ui.add_space(6.0);
+        }
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_enabled_ui(!live, |ui| match self.settings_tab {
+                    SettingsTab::Output => self.settings_output(ui),
+                    SettingsTab::Timecode => self.settings_timecode(ui),
+                    SettingsTab::Network => self.settings_network(ui),
+                    SettingsTab::Program => self.settings_program(ui),
+                    SettingsTab::Audio => self.settings_audio(ui),
+                    SettingsTab::Stage => self.settings_stage(ui),
+                });
+            });
     }
 
     fn settings_output(&mut self, ui: &mut egui::Ui) {
@@ -2265,10 +2292,10 @@ impl App {
             ui,
             &mut t.source,
             &[
-                (TcSource::Off, "Off"),
-                (TcSource::Ltc, "LTC (Audio)"),
-                (TcSource::Midi, "MTC (MIDI input)"),
-                (TcSource::RtpMidi, "MTC (network)"),
+                (TcSource::Off, Icon::Power, "Off"),
+                (TcSource::Ltc, Icon::Sound, "LTC (Audio)"),
+                (TcSource::Midi, Icon::Music, "MTC (MIDI input)"),
+                (TcSource::RtpMidi, Icon::Network, "MTC (network)"),
             ],
         );
         ui.add_space(8.0);
@@ -2392,7 +2419,11 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.label(&name);
                         ui.label(RichText::new(&addr).small().color(MUTED));
-                        if !peers.contains(&name) && ui.small_button("Connect").clicked() {
+                        if !peers.contains(&name)
+                            && ui
+                                .add(button(Icon::Link, "Connect").quiet().small())
+                                .clicked()
+                        {
                             connect = Some(addr.clone());
                         }
                     });
@@ -2411,7 +2442,7 @@ impl App {
     }
 
     fn settings_network(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Show Master").strong());
+        section(ui, "Show Master");
         ui.label(
             RichText::new(format!(
                 "Show Master finds this computer on the network as \"{}\": Lantern cue › Network.",
@@ -2473,7 +2504,7 @@ impl App {
     }
 
     fn settings_program(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("LibreOffice").strong());
+        section(ui, "LibreOffice");
         match &self.office_found {
             Some(p) => {
                 ui.label(
@@ -2491,8 +2522,7 @@ impl App {
                 );
             }
         }
-        ui.add_space(10.0);
-        ui.label(RichText::new("FFmpeg").strong());
+        section(ui, "FFmpeg");
         match media::ffmpeg() {
             Some(p) => {
                 ui.label(RichText::new("Found – plays the videos in presentations.").color(MUTED));
@@ -2511,7 +2541,7 @@ impl App {
         let ctx = ui.ctx().clone();
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(self.deck.is_some(), egui::Button::new("Reload"))
+                .add_enabled(self.deck.is_some(), button(Icon::Refresh, "Reload").quiet())
                 .on_hover_text("Ctrl/Cmd+R")
                 .clicked()
             {
@@ -2561,8 +2591,7 @@ impl App {
                 .small()
                 .color(MUTED),
         );
-        ui.add_space(10.0);
-        ui.label(RichText::new("NDI").strong());
+        section(ui, "NDI");
         ui.label(RichText::new(ndi::TRADEMARK).color(MUTED));
         ui.label(
             RichText::new(
@@ -2587,51 +2616,48 @@ impl App {
         if self.office_found.is_none() {
             let st = self.install.lock().map(|s| s.clone()).unwrap_or_default();
             banner(ui, WARN, |ui| {
-                ui.label(RichText::new("LibreOffice is missing").strong().color(WARN));
-                ui.label("– needed to open PowerPoint files exactly as they look.");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if st.running {
-                        match st.progress {
-                            Some(p) => {
-                                ui.add(
-                                    egui::ProgressBar::new(p)
-                                        .desired_width(140.0)
-                                        .show_percentage(),
-                                );
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("LibreOffice is missing").color(WARN));
+                    ui.label("It is needed to open PowerPoint files exactly as they look.");
+                    ui.horizontal_wrapped(|ui| {
+                        if st.running {
+                            match st.progress {
+                                Some(p) => {
+                                    ui.add(
+                                        egui::ProgressBar::new(p)
+                                            .desired_width(140.0)
+                                            .show_percentage(),
+                                    );
+                                }
+                                None => {
+                                    ui.spinner();
+                                }
                             }
-                            None => {
-                                ui.spinner();
-                            }
-                        }
-                        ui.label(RichText::new(&st.text).small());
-                    } else {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Install now").strong().color(ON_AMBER),
-                                )
-                                .fill(AMBER),
-                            )
-                            .clicked()
-                        {
-                            office::install(self.install.clone());
-                        }
-                        if ui.link("Download page").clicked() {
-                            office::open_url(office::DOWNLOAD_PAGE);
-                        }
-                        if let Some(e) = &st.error {
-                            ui.label(RichText::new(e).small().color(DANGER));
-                        } else if !st.text.is_empty() {
                             ui.label(RichText::new(&st.text).small());
+                        } else {
+                            if ui
+                                .add(button(Icon::Import, "Install now").primary())
+                                .clicked()
+                            {
+                                office::install(self.install.clone());
+                            }
+                            if ui.link("Download page").clicked() {
+                                office::open_url(office::DOWNLOAD_PAGE);
+                            }
+                            if let Some(e) = &st.error {
+                                ui.label(RichText::new(e).small().color(DANGER));
+                            } else if !st.text.is_empty() {
+                                ui.label(RichText::new(&st.text).small());
+                            }
                         }
-                    }
+                    });
                 });
             });
         }
         if let Some(w) = self.file_warning.clone() {
             banner(ui, WARN, |ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("OK").clicked() {
+                    if ui.add(button(Icon::Check, "OK").quiet().small()).clicked() {
                         self.file_warning = None;
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -2654,15 +2680,13 @@ impl App {
                     } else {
                         format!("{video_errors} videos can't play:")
                     })
-                    .strong()
                     .color(WARN),
                 );
-                ui.label(first);
+                ui.add(egui::Label::new(first).wrap());
             });
         }
         if self.changed_on_disk && self.loading.is_none() {
             banner(ui, TC, |ui| {
-                ui.label("The presentation has changed.");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if self.live() {
                         ui.label(
@@ -2670,9 +2694,12 @@ impl App {
                                 .small()
                                 .color(MUTED),
                         );
-                    } else if ui.button("Reload").clicked() {
+                    } else if ui.add(button(Icon::Refresh, "Reload").small()).clicked() {
                         self.load(&ctx);
                     }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new("The presentation has changed.").wrap());
+                    });
                 });
             });
         }
@@ -2710,7 +2737,7 @@ impl App {
                 Frame::new()
                     .fill(CARD)
                     .stroke(Stroke::new(1.0, LINE))
-                    .corner_radius(CornerRadius::same(8))
+                    .corner_radius(CornerRadius::same(4))
                     .inner_margin(Margin::symmetric(14, 10))
                     .show(ui, |ui| {
                         ui.add(egui::Label::new(m).wrap_mode(egui::TextWrapMode::Extend));
@@ -2723,7 +2750,7 @@ impl App {
         let ctx = ui.ctx().clone();
         ui.vertical_centered(|ui| {
             ui.add_space(ui.available_height() * 0.28);
-            ui.label(RichText::new("Lantern").size(38.0).strong().color(AMBER));
+            ui.label(RichText::new("Lantern").size(38.0).color(AMBER));
             ui.label(
                 RichText::new("Presentations for the stage")
                     .size(15.0)
@@ -2744,17 +2771,7 @@ impl App {
                 ui.add_space(10.0);
             }
             if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new("Open presentation")
-                            .size(17.0)
-                            .strong()
-                            .color(ON_AMBER),
-                    )
-                    .fill(AMBER)
-                    .corner_radius(8)
-                    .min_size(Vec2::new(240.0, 46.0)),
-                )
+                .add(button(Icon::Folder, "Open presentation").primary().large())
                 .clicked()
             {
                 self.pick_file(&ctx);
@@ -2766,6 +2783,9 @@ impl App {
         });
     }
 }
+
+/// Width of the page list in the settings.
+const SETTINGS_TABS: f32 = 128.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum SettingsTab {
@@ -2862,20 +2882,149 @@ fn paint_output(
     }
 }
 
-/// A coloured dot and a label (outputs in the top bar).
+/// A status mark (its shape says the same as its colour) and a label.
 fn status(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
     let font = egui::FontId::proportional(13.0);
     let g = ui.painter().layout_no_wrap(text.to_string(), font, TEXT);
-    let size = Vec2::new(g.size().x + 16.0, 22.0);
+    let size = Vec2::new(g.size().x + 18.0, 22.0);
     let (r, resp) = ui.allocate_exact_size(size, Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
-    ui.painter()
-        .circle_filled(pos2(r.left() + 4.0, r.center().y), 3.5, color);
+    let mark = Rect::from_center_size(pos2(r.left() + 6.0, r.center().y), Vec2::splat(11.0));
+    ui_kit::status_mark(ui.painter(), mark, status_of(color));
     ui.painter().galley(
-        pos2(r.left() + 14.0, r.center().y - g.size().y / 2.0),
+        pos2(r.left() + 16.0, r.center().y - g.size().y / 2.0),
         g,
         TEXT,
     );
+    resp
+}
+
+/// The status a colour stands for.
+fn status_of(color: Color32) -> Status {
+    match color {
+        OK => Status::Ok,
+        WARN => Status::Warn,
+        DANGER => Status::Error,
+        CURRENT | TC => Status::Active,
+        _ => Status::Off,
+    }
+}
+
+/// Colours of a [`show_button`].
+#[derive(Clone, Copy)]
+struct Look {
+    body: Color32,
+    block: Color32,
+    mark: Color32,
+    word: Color32,
+}
+
+impl Look {
+    /// Grey, with a hint of `own` in the block.
+    fn quiet(own: Color32) -> Look {
+        Look {
+            body: HOVER,
+            block: mix(HOVER, own, 0.22),
+            mark: own,
+            word: ui_kit::c::TEXT_STRONG,
+        }
+    }
+}
+
+/// A button of the show row: the suite's symbol block, of exactly this size, with large words and
+/// what it does under them.
+fn show_button(
+    ui: &mut egui::Ui,
+    size: Vec2,
+    icon: Icon,
+    (word, sub): (&str, Option<&str>),
+    look: Look,
+    enabled: bool,
+) -> egui::Response {
+    let enabled = enabled && ui.is_enabled();
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (r, resp) = ui.allocate_exact_size(size, sense);
+    let name = match sub {
+        Some(s) => format!("{word} {s}"),
+        None => word.to_string(),
+    };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &name));
+    let shade = |c: Color32| {
+        if enabled && resp.is_pointer_button_down_on() {
+            mix(c, ui_kit::c::INK, 0.18)
+        } else if enabled && resp.hovered() {
+            mix(c, Color32::WHITE, 0.10)
+        } else {
+            c
+        }
+    };
+    let look = if enabled {
+        look
+    } else {
+        Look {
+            body: CARD,
+            block: HOVER,
+            mark: ui_kit::c::OFF,
+            word: MUTED,
+        }
+    };
+    let p = ui.painter();
+    p.rect_filled(r, 4.0, shade(look.body));
+    let block_w = r.height().min(r.width() * 0.36);
+    let block = Rect::from_min_size(r.min, Vec2::new(block_w, r.height()));
+    let left = CornerRadius {
+        ne: 0,
+        se: 0,
+        ..CornerRadius::same(4)
+    };
+    p.rect_filled(block, left, look.block);
+    let mark = Rect::from_center_size(block.center(), Vec2::splat(block_w * 0.46));
+    ui_buttons::paint(p, mark, icon, look.mark);
+    let pad = (r.width() * 0.05).clamp(6.0, 14.0);
+    let text = Rect::from_min_max(
+        pos2(block.right() + pad, r.top()),
+        r.max - Vec2::new(pad, 0.0),
+    );
+    let line = |s: &str, size: f32, w: f32| {
+        let mut job = egui::text::LayoutJob::single_section(
+            s.to_string(),
+            egui::TextFormat::simple(egui::FontId::proportional(size), look.word),
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(w);
+        p.layout_job(job)
+    };
+    let p = ui.painter();
+    match sub {
+        // Wide: the word large, what comes at the right.
+        Some(s) if r.width() >= 230.0 => {
+            let a = line(word, 26.0, text.width());
+            let b = line(s, 14.0, (text.width() - a.size().x - 12.0).max(20.0));
+            let (ah, bh) = (a.size().y, b.size().y);
+            let right = text.right() - b.size().x;
+            p.galley(pos2(text.left(), text.center().y - ah / 2.0), a, look.word);
+            p.galley(pos2(right, text.center().y - bh / 2.0), b, look.word);
+        }
+        Some(s) => {
+            let a = line(word, 22.0, text.width());
+            let b = line(s, 12.0, text.width());
+            let top = text.center().y - (a.size().y + b.size().y) / 2.0;
+            let mid = top + a.size().y;
+            p.galley(pos2(text.left(), top), a, look.word);
+            p.galley(pos2(text.left(), mid), b, look.word);
+        }
+        None => {
+            let a = line(word, 15.0, text.width());
+            let at = pos2(
+                text.left() + ((text.width() - a.size().x) / 2.0).clamp(0.0, 6.0),
+                text.center().y - a.size().y / 2.0,
+            );
+            p.galley(at, a, look.word);
+        }
+    }
     resp
 }
 
@@ -2900,17 +3049,17 @@ fn clock_cell(
     let p = ui.painter_at(rect);
     p.rect(
         rect,
-        6.0,
+        4.0,
         CLOCK_BG,
         Stroke::new(1.0, LINE),
         egui::StrokeKind::Inside,
     );
     if let Some(a) = accent {
         p.rect_filled(
-            Rect::from_min_size(rect.min, Vec2::new(4.0, rect.height())),
+            Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())),
             CornerRadius {
-                nw: 6,
-                sw: 6,
+                nw: 4,
+                sw: 4,
                 ne: 0,
                 se: 0,
             },
@@ -2923,7 +3072,7 @@ fn clock_cell(
         egui::Align2::LEFT_TOP,
         caption,
         egui::FontId::proportional(12.0),
-        accent.unwrap_or(MUTED),
+        MUTED,
     );
     let digits = Rect::from_min_max(
         pos2(rect.left() + pad, rect.top() + 24.0),
@@ -2951,16 +3100,16 @@ fn badge(
     on: bool,
     color: Color32,
 ) -> egui::Response {
-    let font = egui::FontId::proportional(11.0);
-    let fg = if on { ON_AMBER } else { color };
+    let font = egui::FontId::proportional(12.0);
+    let fg = if on { ui_kit::c::INK } else { color };
     let g = ui.painter().layout_no_wrap(text.to_string(), font, fg);
     let size = g.size() + Vec2::new(10.0, 3.0);
     let r = Rect::from_min_size(pos2(right - size.x, center_y - size.y / 2.0), size);
     if on {
-        ui.painter().rect_filled(r, 3.0, color);
+        ui.painter().rect_filled(r, 2.0, color);
     } else {
         ui.painter()
-            .rect_stroke(r, 3.0, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+            .rect_stroke(r, 2.0, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
     }
     ui.painter().galley(r.min + Vec2::new(5.0, 1.5), g, fg);
     ui.interact(r, ui.scope_id().with(("badge", text)), Sense::hover())
@@ -2999,20 +3148,20 @@ impl TransportLayout {
     fn for_width(w: f32) -> Self {
         let full = TransportLayout {
             height: 54.0,
-            go_back: 104.0,
+            go_back: 112.0,
             go: 0.0,
-            blackout: 124.0,
-            reset: 104.0,
+            blackout: 152.0,
+            reset: 116.0,
             gap: 8.0,
             apart: 14.0,
             two_rows: false,
         };
         let compact = TransportLayout {
             height: 50.0,
-            go_back: 76.0,
+            go_back: 88.0,
             go: 0.0,
-            blackout: 104.0,
-            reset: 84.0,
+            blackout: 136.0,
+            reset: 94.0,
             gap: 6.0,
             apart: 10.0,
             two_rows: false,
@@ -3028,104 +3177,90 @@ impl TransportLayout {
         // Two rows: GO− and GO+ fill the first, Blackout and Reset the second.
         let mut l = compact;
         l.two_rows = true;
+        let room = (w - 2.0 * l.apart - 1.0).max(0.0);
+        l.blackout = l.blackout.min(room * 0.6);
+        l.reset = l.reset.min(room * 0.4);
         l.go = (w - l.go_back - l.gap).max(100.0);
         l
     }
 }
 
-/// A quiet button for the top bar and panel headers.
-fn flat_button(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.to_string()).color(TEXT)).corner_radius(6)
-}
-
-/// A large transport button; `on` paints it in that colour.
-fn tool_button(text: &str, on: Option<Color32>, h: f32) -> egui::Button<'static> {
-    let b = egui::Button::new(
-        RichText::new(text.to_string())
-            .size(15.0)
-            .color(if on.is_some() { Color32::WHITE } else { TEXT }),
-    )
-    .corner_radius(8)
-    .min_size(Vec2::new(104.0, h));
-    match on {
-        Some(c) => b.fill(c),
-        None => b,
-    }
-}
-
-/// Edit | Live, coloured like Show Master: Live red, Edit blue.
+/// Edit | Live. Live is red, as in Show Master.
 fn mode_switch(ui: &mut egui::Ui, live: &mut bool) {
-    // A scope keeps the top bar's centred layout, so the pills line up with
-    // the other buttons.
+    // A scope keeps the top bar's centred layout, so the switch lines up with the other buttons.
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         // Right-to-left layout: "Live" first so it ends up on the right.
-        for (v, label, on_fill, tip) in [
-            (
-                true,
-                "Live",
-                MODE_LIVE,
+        let on = *live;
+        let b = button(Icon::Lock, "Live")
+            .selected(on)
+            .color(if on { MODE_LIVE } else { DANGER });
+        if ui
+            .add(b)
+            .on_hover_text(
                 "The show is running: slide settings, opening and settings are locked (Ctrl/Cmd+E)",
-            ),
-            (
-                false,
-                "Edit",
-                MODE_EDIT,
-                "Set up slides, outputs and timecode (Ctrl/Cmd+E)",
-            ),
-        ] {
-            let on = *live == v;
-            let b = egui::Button::new(RichText::new(label).strong().color(if on {
-                Color32::WHITE
-            } else {
-                MUTED
-            }))
-            .corner_radius(6);
-            let b = if on { b.fill(on_fill) } else { b };
-            if ui.add(b).on_hover_text(tip).clicked() {
-                *live = v;
-            }
+            )
+            .clicked()
+        {
+            *live = true;
+        }
+        if ui
+            .add(button(Icon::Edit, "Edit").selected(!on))
+            .on_hover_text("Set up slides, outputs and timecode (Ctrl/Cmd+E)")
+            .clicked()
+        {
+            *live = false;
         }
     });
 }
 
-/// Side-by-side choices, one of them selected.
-fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)]) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        for (v, label) in options {
-            let on = *value == *v;
-            let b = egui::Button::new(RichText::new(*label).color(if on {
-                Color32::BLACK
-            } else {
-                TEXT
-            }))
-            .corner_radius(6);
-            let b = if on { b.fill(AMBER) } else { b };
-            if ui.add(b).clicked() {
+/// Choices side by side (in a second row when there is no room), one of them selected.
+fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, Icon, &str)]) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(4.0);
+        for (v, icon, label) in options {
+            // In one piece to the next row, not squeezed into the rest of this one.
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            if ui
+                .add(button(*icon, *label).selected(*value == *v).small())
+                .clicked()
+            {
                 *value = *v;
             }
         }
     });
 }
 
-/// A small heading with some room above.
+/// A heading with an amber mark, and some room above.
 fn section(ui: &mut egui::Ui, text: &str) {
-    ui.add_space(14.0);
-    ui.label(RichText::new(text).small().color(MUTED));
+    if ui.min_rect().height() > 1.0 {
+        ui.add_space(14.0);
+    }
+    heading(ui, text);
     ui.add_space(2.0);
 }
 
-/// A slim notice line with a coloured edge.
+/// The heading mark of Lantern: a short amber bar before the words.
+fn heading(ui: &mut egui::Ui, text: &str) {
+    ui.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(Vec2::new(3.0, 14.0), Sense::hover());
+        ui.painter().rect_filled(r, 0.0, AMBER);
+        ui.label(RichText::new(text).color(ui_kit::c::TEXT_STRONG));
+    });
+}
+
+/// A notice line in the colour of its status, with the status's shape in front.
 fn banner(ui: &mut egui::Ui, color: Color32, add: impl FnOnce(&mut egui::Ui)) {
-    Frame::new()
-        .fill(PANEL)
-        .stroke(Stroke::new(1.0, color.gamma_multiply(0.6)))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(12, 8))
+    ui_kit::banner(color)
+        .inner_margin(Margin::symmetric(12, 7))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(add);
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                ui_kit::status_mark(ui.painter(), r, status_of(color));
+                ui.add_space(2.0);
+                add(ui)
+            });
         });
     ui.add_space(8.0);
 }
@@ -3314,7 +3449,16 @@ impl App {
             )
             .exact_size(46.0)
             .show(ui, |ui| self.top_bar(ui));
-        if self.deck.is_some() {
+        // In a small window the log takes the slide list's place: the show itself stays whole.
+        let small = ui.available_width() < 1200.0;
+        if small && self.log.open {
+            egui::Panel::left("log-left")
+                .frame(Frame::new().fill(PANEL).inner_margin(Margin::same(12)))
+                .default_size(300.0)
+                .min_size(260.0)
+                .resizable(true)
+                .show(ui, |ui| self.log_panel(ui));
+        } else if self.deck.is_some() {
             egui::Panel::left("slides")
                 .frame(
                     Frame::new()
@@ -3326,7 +3470,7 @@ impl App {
                 .resizable(true)
                 .show(ui, |ui| self.slide_list(ui));
         }
-        if self.log.open {
+        if self.log.open && !small {
             egui::Panel::right("log")
                 .frame(Frame::new().fill(PANEL).inner_margin(Margin::same(12)))
                 .default_size(330.0)

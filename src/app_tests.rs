@@ -411,7 +411,7 @@ fn plays_the_video_of_a_pptx() {
     h.state_mut().set_live(true);
     std::thread::sleep(Duration::from_millis(100));
     h.run_steps(3);
-    assert!(h.query_by_label_contains("TEST PICTURE ON AIR").is_some());
+    assert!(h.query_by_label_contains("Test picture on air").is_some());
     let n0 = h.state().test.frame();
     std::thread::sleep(Duration::from_millis(200));
     h.run_steps(3);
@@ -1383,6 +1383,101 @@ fn every_size_and_scaling_fits() {
         }
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// Every page at the smallest window size (`LANTERN_SHOTS` keeps a picture of each): the main
+/// window stays whole, whatever is open.
+#[test]
+fn every_page_in_the_smallest_window() {
+    use super::{start::Screen, SettingsTab as T};
+    let dir = temp_dir("smallest");
+    let shots = Shots(std::env::var_os("LANTERN_SHOTS").map(PathBuf::from));
+    let mut h = start_harness();
+    h.set_size(egui::vec2(900.0, 600.0));
+    h.state_mut().start.error = Some("Not there any more: /Volumes/Show/gala.lantern".into());
+    h.run_steps(3);
+    shots.take(&mut h, "m-start");
+    h.state_mut().start.error = None;
+    h.run_steps(2);
+    h.get_by_label("New show").click();
+    h.run_steps(3);
+    shots.take(&mut h, "m-new");
+    drop(h);
+
+    let mut h = show_of(&dir, 3);
+    h.set_size(egui::vec2(900.0, 600.0));
+    let whole = |h: &Harness<'static, App>, page: &str| {
+        let mut items = drawn(h, 1.0);
+        // The short notices float over the page.
+        items.retain(|i| !i.0.contains(" loaded – ") && !i.0.starts_with("Problem: "));
+        let p = crate::ui_kit::layout_problems(h.ctx.content_rect(), &items);
+        assert!(p.is_empty(), "{page}: {}", p.join("\n"));
+    };
+    h.run_steps(3);
+    for (name, live) in [("edit", false), ("live", true)] {
+        h.state_mut().settings.live = live;
+        h.run_steps(3);
+        whole(&h, name);
+        shots.take(&mut h, &format!("m-{name}"));
+        h.state_mut().log.open = true;
+        h.run_steps(3);
+        whole(&h, "log");
+        shots.take(&mut h, &format!("m-{name}-log"));
+        h.state_mut().log.open = false;
+    }
+    h.state_mut().settings.live = false;
+    h.state_mut().selected = Some(1);
+    h.state_mut().file_warning = Some(
+        "The show file show.lantern is damaged. It is kept as show.damaged.lantern; the slides \
+         start with fresh settings."
+            .into(),
+    );
+    h.state_mut().changed_on_disk = true;
+    h.state_mut().show.output.display = Some(1);
+    h.state_mut().show.timecode.source = crate::show::TcSource::RtpMidi;
+    h.state_mut().show.timecode.rtp_port = 0;
+    h.state_mut().test.on = true;
+    h.run_steps(4);
+    whole(&h, "all at once");
+    shots.take(&mut h, "m-all-at-once");
+    h.state_mut().test.on = false;
+    h.state_mut().selected = None;
+    h.state_mut().file_warning = None;
+    h.state_mut().changed_on_disk = false;
+    h.state_mut().settings_open = true;
+    h.state_mut().show.web.enabled = true;
+    h.state_mut().show.web.port = 0;
+    for (tab, name) in [
+        (T::Output, "output"),
+        (T::Audio, "audio"),
+        (T::Timecode, "timecode"),
+        (T::Stage, "stage"),
+        (T::Network, "network"),
+        (T::Program, "program"),
+    ] {
+        h.state_mut().settings_tab = tab;
+        h.run_steps(4);
+        assert!(h.query_by_label("Program").is_some(), "{name}: the pages");
+        // The title bar is as wide as the window: a page wider than it sticks out.
+        let widest = drawn(&h, 1.0)
+            .iter()
+            .filter(|i| i.2)
+            .map(|i| i.1.right())
+            .fold(0.0f32, f32::max);
+        assert!(widest <= 890.0, "{name}: {widest}");
+        shots.take(&mut h, &format!("m-settings-{name}"));
+    }
+    h.state_mut().settings_open = false;
+    for step in [
+        super::start::Step::Output,
+        super::start::Step::Timecode,
+        super::start::Step::Ready,
+    ] {
+        h.state_mut().screen = Screen::Wizard(step);
+        h.run_steps(3);
+        shots.take(&mut h, &format!("m-wizard-{step:?}"));
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 // ---------------------------------------------------------------- what went wrong once

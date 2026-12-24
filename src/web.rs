@@ -496,6 +496,43 @@ mod tests {
         (code, out[end..].to_vec())
     }
 
+    /// The pages draw the program's symbols: the same numbers as in `ui_buttons.rs`, every symbol
+    /// used is there, and every element the script asks for exists.
+    #[test]
+    fn the_pages_are_whole_and_use_the_same_symbols() {
+        let numbers = |t: &str| {
+            let mut n: Vec<f32> = t
+                .split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
+                .filter_map(|x| x.parse().ok())
+                .collect();
+            n.sort_by(f32::total_cmp);
+            n
+        };
+        let buttons = include_str!("ui_buttons.rs").replace("\r\n", "\n");
+        for page in [PAGE, STAGE_PAGE] {
+            let mut names = Vec::new();
+            for part in page.split("<symbol id=\"i-").skip(1) {
+                let (name, rest) = part.split_once('"').unwrap();
+                let shape = rest.split_once('>').unwrap().1;
+                let shape = shape.split_once("</symbol>").unwrap().0;
+                let from = buttons.find(&format!("    {name} => [")).unwrap();
+                let there = &buttons[from..];
+                let there = &there[..there.find("],\n").unwrap()];
+                assert_eq!(numbers(shape), numbers(there), "{name}");
+                names.push(name);
+            }
+            assert!(names.len() > 1);
+            for part in page.split("#i-").skip(1) {
+                let used = part.split(['"', '\'']).next().unwrap();
+                assert!(names.contains(&used), "symbol {used}");
+            }
+            for part in page.split("$(\"").skip(1) {
+                let id = part.split('"').next().unwrap();
+                assert!(page.contains(&format!("id=\"{id}\"")), "element {id}");
+            }
+        }
+    }
+
     #[test]
     fn the_pin_holds_from_the_first_request_on() {
         let (tx, rx) = channel();

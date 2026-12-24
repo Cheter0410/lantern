@@ -285,37 +285,24 @@ impl App {
         }
     }
 
-    /// Top bar: open or close the log.
-    pub(super) fn log_button(&mut self, ui: &mut egui::Ui) {
-        let b =
-            egui::Button::new(RichText::new("Log").color(if self.log.open { AMBER } else { TEXT }))
-                .fill(if self.log.open { CARD } else { PANEL })
-                .stroke(Stroke::new(1.0, LINE))
-                .corner_radius(CornerRadius::same(6));
-        if ui
-            .add(b)
-            .on_hover_text("Show log: every cue, blackout, video, problem and note (Ctrl/Cmd+L)")
-            .clicked()
-        {
-            self.log.open = !self.log.open;
-        }
-    }
-
     /// The log panel on the right.
     pub(super) fn log_panel(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Show log").size(16.0).strong());
+            ui.label(
+                RichText::new("Show log")
+                    .size(17.0)
+                    .color(ui_kit::c::TEXT_STRONG),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
-                    .add(flat_button("Close"))
-                    .on_hover_text("Close")
+                    .add(icon_only(Icon::Close, "Close").quiet().small())
                     .clicked()
                 {
                     self.log.open = false;
                 }
                 if let Some(f) = self.log.log.file().map(Path::to_path_buf) {
                     if ui
-                        .add(flat_button("File"))
+                        .add(icon_only(Icon::File, "File").quiet().small())
                         .on_hover_text(format!("Open {}", f.display()))
                         .clicked()
                     {
@@ -327,7 +314,7 @@ impl App {
                     }
                 }
                 if ui
-                    .add(flat_button("Copy"))
+                    .add(icon_only(Icon::Duplicate, "Copy").quiet().small())
                     .on_hover_text("Copy the whole log as text")
                     .clicked()
                 {
@@ -352,10 +339,10 @@ impl App {
             ui,
             &mut self.log.filter,
             &[
-                (Filter::All, "All"),
-                (Filter::Cues, "Cues"),
-                (Filter::Problems, "Problems"),
-                (Filter::Notes, "Notes"),
+                (Filter::All, Icon::List, "All"),
+                (Filter::Cues, Icon::Next, "Cues"),
+                (Filter::Problems, Icon::Warning, "Problems"),
+                (Filter::Notes, Icon::Text, "Notes"),
             ],
         );
         ui.add_space(6.0);
@@ -363,11 +350,11 @@ impl App {
             ui.label(RichText::new(e).small().color(DANGER));
         }
         // The note field stays at the bottom; the list fills the rest.
-        let note_h = 64.0;
+        let note_h = 60.0;
         let list_h = (ui.available_height() - note_h).max(80.0);
         Frame::new()
             .fill(CLOCK_BG)
-            .corner_radius(CornerRadius::same(6))
+            .corner_radius(CornerRadius::same(4))
             .inner_margin(Margin::same(8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -390,7 +377,7 @@ impl App {
             });
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            let w = ui.available_width() - 56.0;
+            let w = ui.available_width() - 84.0;
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.log.draft)
                     .hint_text("Note for the log…")
@@ -398,7 +385,7 @@ impl App {
             );
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             let add = ui
-                .add_enabled(!self.log.draft.trim().is_empty(), egui::Button::new("Add"))
+                .add_enabled(!self.log.draft.trim().is_empty(), button(Icon::Plus, "Add"))
                 .clicked();
             if (enter || add) && !self.log.draft.trim().is_empty() {
                 let text = std::mem::take(&mut self.log.draft).trim().to_string();
@@ -414,7 +401,7 @@ impl App {
 fn kind_color(k: Kind) -> Color32 {
     match k {
         Kind::Show => MUTED,
-        Kind::Cue => CURRENT,
+        Kind::Cue => CURRENT_TEXT,
         Kind::Blackout => DANGER,
         Kind::Video => NEXT,
         Kind::Stage => AMBER,
@@ -424,18 +411,33 @@ fn kind_color(k: Kind) -> Color32 {
     }
 }
 
+/// What kind of entry it is, also without colour.
+fn kind_icon(k: Kind) -> Icon {
+    match k {
+        Kind::Show => Icon::Folder,
+        Kind::Cue => Icon::Next,
+        Kind::Blackout => Icon::EyeOff,
+        Kind::Video => Icon::Video,
+        Kind::Stage => Icon::User,
+        Kind::Problem => Icon::Warning,
+        Kind::Fixed => Icon::Check,
+        Kind::Note => Icon::Text,
+    }
+}
+
 fn log_row(ui: &mut egui::Ui, e: &showlog::Entry) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.label(RichText::new(&e.at).monospace().size(12.0).color(MUTED));
         let c = kind_color(e.kind);
-        let (r, _) = ui.allocate_exact_size(Vec2::new(4.0, 16.0), Sense::hover());
-        ui.painter().rect_filled(r, 2.0, c);
+        let (r, _) = ui.allocate_exact_size(Vec2::new(14.0, 16.0), Sense::hover());
+        let r = Rect::from_center_size(r.center(), Vec2::splat(11.0));
+        ui_buttons::paint(ui.painter(), r, kind_icon(e.kind), c);
         ui.vertical(|ui| {
             let text = RichText::new(&e.text).size(13.0);
             let text = match e.kind {
                 Kind::Problem => text.color(DANGER),
-                Kind::Note => text.strong(),
+                Kind::Note => text.color(ui_kit::c::TEXT_STRONG),
                 Kind::Show => text.color(MUTED),
                 _ => text.color(TEXT),
             };
@@ -444,7 +446,7 @@ fn log_row(ui: &mut egui::Ui, e: &showlog::Entry) {
                 ui.label(
                     RichText::new(format!("TC {tc}"))
                         .monospace()
-                        .size(11.0)
+                        .size(12.0)
                         .color(TC),
                 );
             }

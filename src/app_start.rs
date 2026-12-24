@@ -75,9 +75,6 @@ impl StartState {
 /// Most shows kept in "Recent".
 const RECENT: usize = 8;
 
-/// A card on the start screen: dark glass, a stroke that lights up on hover.
-const GLASS: Color32 = Color32::from_rgba_premultiplied(16, 18, 23, 228);
-
 impl App {
     /// Remember a show for the start screen.
     pub(super) fn remember(&mut self, file: &Path) {
@@ -232,7 +229,11 @@ impl App {
             let (r, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
             lantern_mark(ui.painter(), r);
             ui.add_space(6.0);
-            ui.label(RichText::new("Lantern").size(46.0).strong().color(TEXT));
+            ui.label(
+                RichText::new("Lantern")
+                    .size(46.0)
+                    .color(ui_kit::c::TEXT_STRONG),
+            );
         });
         ui.add_space(2.0);
         ui.label(
@@ -246,7 +247,7 @@ impl App {
                 "Version {}  ·  PowerPoint, Keynote, PDF  ·  Display, NDI®, Timecode",
                 env!("CARGO_PKG_VERSION")
             ))
-            .size(12.5)
+            .size(13.0)
             .color(MUTED),
         );
         ui.label(RichText::new(crate::ndi::TRADEMARK).size(12.0).color(MUTED));
@@ -267,12 +268,15 @@ impl App {
         }
 
         // Footer.
+        if self.start.form != Form::None {
+            return;
+        }
         let foot = pos2(inner.left(), rect.bottom() - pad * 0.45);
         ui.painter().text(
             foot,
             egui::Align2::LEFT_CENTER,
             "Drop a show file or a presentation anywhere to open it",
-            egui::FontId::proportional(12.5),
+            egui::FontId::proportional(13.0),
             MUTED,
         );
     }
@@ -285,7 +289,7 @@ impl App {
             if action_card(
                 ui,
                 w,
-                Icon::New,
+                Icon::Plus,
                 "New show",
                 "A show folder with your presentation, then set up output, sound and timecode.",
                 true,
@@ -298,7 +302,7 @@ impl App {
             if action_card(
                 ui,
                 w,
-                Icon::Open,
+                Icon::Folder,
                 "Open show",
                 "A .lantern show file – or a presentation to play right away.",
                 false,
@@ -316,7 +320,7 @@ impl App {
             if action_card(
                 ui,
                 w,
-                Icon::Migrate,
+                Icon::Import,
                 "Migrate older show",
                 "A show from Lantern 0.3 or earlier becomes a show folder; its settings come along.",
                 false,
@@ -335,18 +339,13 @@ impl App {
         }
         ui.add_space(30.0);
         let width = 3.0 * w + 2.0 * gap;
-        ui.label(
-            RichText::new("Recent shows")
-                .size(12.0)
-                .strong()
-                .color(MUTED),
-        );
+        heading(ui, "Recent shows");
         ui.add_space(6.0);
         let mut open = None;
         Frame::new()
-            .fill(GLASS)
+            .fill(PANEL)
             .stroke(Stroke::new(1.0, LINE))
-            .corner_radius(CornerRadius::same(12))
+            .corner_radius(CornerRadius::same(6))
             .inner_margin(Margin::same(6))
             .show(ui, |ui| {
                 ui.set_width(width - 12.0);
@@ -383,7 +382,10 @@ impl App {
                     ui.label(RichText::new("Presentation").color(MUTED));
                     ui.horizontal(|ui| {
                         path_field(ui, &plan.presentation, "No presentation chosen");
-                        if ui.button("Choose…").clicked() {
+                        if ui
+                            .add(button(Icon::Folder, "Choose…").quiet().small())
+                            .clicked()
+                        {
                             if let Some(p) = rfd::FileDialog::new()
                                 .add_filter("Presentations", showfolder::PRESENTATIONS)
                                 .pick_file()
@@ -407,7 +409,10 @@ impl App {
                 ui.label(RichText::new("Location").color(MUTED));
                 ui.horizontal(|ui| {
                     path_field(ui, &plan.location, "No place chosen");
-                    if ui.button("Choose…").clicked() {
+                    if ui
+                        .add(button(Icon::Folder, "Choose…").quiet().small())
+                        .clicked()
+                    {
                         let mut d = rfd::FileDialog::new();
                         if plan.location.is_dir() {
                             d = d.set_directory(&plan.location);
@@ -423,8 +428,12 @@ impl App {
                     ui,
                     &mut plan.placement,
                     &[
-                        (Placement::Copy, "Copy into the show folder"),
-                        (Placement::Move, "Move into the show folder"),
+                        (
+                            Placement::Copy,
+                            Icon::Duplicate,
+                            "Copy into the show folder",
+                        ),
+                        (Placement::Move, Icon::Move, "Move into the show folder"),
                     ],
                 );
                 ui.end_row();
@@ -451,7 +460,7 @@ impl App {
                         .unwrap_or_default(),
                     pres
                 ))
-                .size(12.5)
+                .size(13.0)
                 .color(MUTED),
             );
         }
@@ -467,11 +476,7 @@ impl App {
         }
         ui.horizontal(|ui| {
             if ui
-                .add(
-                    egui::Button::new(RichText::new("Cancel").size(15.0))
-                        .corner_radius(8)
-                        .min_size(Vec2::new(110.0, 38.0)),
-                )
+                .add(button(Icon::Close, "Cancel").quiet().height(38.0))
                 .clicked()
             {
                 self.start.form = Form::None;
@@ -480,10 +485,10 @@ impl App {
             ui.add_space(6.0);
             let r = ui.add_enabled(
                 problem.is_none(),
-                egui::Button::new(RichText::new(ok).size(15.0).strong().color(ON_AMBER))
-                    .fill(AMBER)
-                    .corner_radius(8)
-                    .min_size(Vec2::new(200.0, 38.0)),
+                button(Icon::Check, ok)
+                    .primary()
+                    .height(38.0)
+                    .min_width(200.0),
             );
             go = r.clicked();
             if let Some(p) = &problem {
@@ -496,7 +501,11 @@ impl App {
 
     fn new_form(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         form_card(ui, |ui| {
-            ui.label(RichText::new("New show").size(24.0).strong());
+            ui.label(
+                RichText::new("New show")
+                    .size(22.0)
+                    .color(ui_kit::c::TEXT_STRONG),
+            );
             ui.label(
                 RichText::new(
                     "Lantern makes a folder for the show and puts the presentation in. \
@@ -514,7 +523,11 @@ impl App {
 
     fn migrate_form(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         form_card(ui, |ui| {
-            ui.label(RichText::new("Migrate an older show").size(24.0).strong());
+            ui.label(
+                RichText::new("Migrate an older show")
+                    .size(22.0)
+                    .color(ui_kit::c::TEXT_STRONG),
+            );
             ui.label(
                 RichText::new(
                     "Older shows keep a .lantern file next to the presentation. Migrating makes \
@@ -537,7 +550,10 @@ impl App {
                             .map(|o| o.show.clone().unwrap_or(o.presentation.clone()))
                             .unwrap_or_default();
                         path_field(ui, &shown, "No show chosen");
-                        if ui.button("Choose…").clicked() {
+                        if ui
+                            .add(button(Icon::Folder, "Choose…").quiet().small())
+                            .clicked()
+                        {
                             if let Some(p) = rfd::FileDialog::new()
                                 .add_filter("Lantern shows and presentations", &{
                                     let mut v = vec!["lantern"];
@@ -572,7 +588,7 @@ impl App {
                     None => "No show file next to it – starts with the settings of the last show."
                         .into(),
                 };
-                ui.label(RichText::new(text).size(12.5).color(OK));
+                ui.label(RichText::new(text).size(13.0).color(OK));
             }
             ui.add_space(12.0);
             ui.add_enabled_ui(self.start.old.is_some(), |ui| self.plan_fields(ui, false));
@@ -598,9 +614,9 @@ impl App {
         );
         let ui = &mut child;
         Frame::new()
-            .fill(Color32::from_rgba_premultiplied(18, 20, 25, 246))
+            .fill(PANEL)
             .stroke(Stroke::new(1.0, LINE))
-            .corner_radius(CornerRadius::same(16))
+            .corner_radius(CornerRadius::same(6))
             .inner_margin(Margin::symmetric(32, 26))
             .show(ui, |ui| {
                 ui.set_min_size(card.size() - Vec2::new(64.0, 52.0));
@@ -612,7 +628,7 @@ impl App {
                     .unwrap_or_default();
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Setup").size(12.0).color(AMBER));
-                    ui.label(RichText::new(&name).size(12.0).strong().color(MUTED));
+                    ui.label(RichText::new(&name).size(12.0).color(MUTED));
                 });
                 ui.add_space(10.0);
                 steps_bar(ui, step);
@@ -642,7 +658,11 @@ impl App {
                          Settings.",
                     ),
                 };
-                ui.label(RichText::new(title).size(24.0).strong());
+                ui.label(
+                    RichText::new(title)
+                        .size(22.0)
+                        .color(ui_kit::c::TEXT_STRONG),
+                );
                 ui.add_space(4.0);
                 ui.label(RichText::new(about).color(MUTED));
                 ui.add_space(12.0);
@@ -766,7 +786,7 @@ impl App {
                     ("Timecode", tc),
                 ] {
                     ui.label(RichText::new(k).color(MUTED));
-                    ui.label(RichText::new(v).strong());
+                    ui.label(RichText::new(v).color(ui_kit::c::TEXT_STRONG));
                     ui.end_row();
                 }
                 ui.label(RichText::new("Presentation").color(MUTED));
@@ -774,34 +794,26 @@ impl App {
                     if self.loading.is_some() {
                         ui.spinner();
                     }
-                    ui.label(RichText::new(pres.0).strong().color(pres.1));
+                    ui.label(
+                        RichText::new(pres.0)
+                            .color(ui_kit::c::TEXT_STRONG)
+                            .color(pres.1),
+                    );
                 });
                 ui.end_row();
             });
         if self.test.on {
             ui.add_space(12.0);
-            ui.label(
-                RichText::new("The test picture is turned off when the show opens.").color(AMBER),
+            status(
+                ui,
+                "The test picture is turned off when the show opens.",
+                WARN,
             );
         }
     }
 
     fn wizard_footer(&mut self, ui: &mut egui::Ui, step: Step) {
-        let big = |text: &str, primary: bool| {
-            let b = egui::Button::new(
-                RichText::new(text.to_string())
-                    .size(15.0)
-                    .strong()
-                    .color(if primary { ON_AMBER } else { TEXT }),
-            )
-            .corner_radius(8)
-            .min_size(Vec2::new(130.0, 38.0));
-            if primary {
-                b.fill(AMBER)
-            } else {
-                b
-            }
-        };
+        let big = |icon, text: &str| button(icon, text).height(38.0).min_width(130.0);
         let w = ui.available_width();
         ui.allocate_ui_with_layout(
             Vec2::new(w, 38.0),
@@ -809,10 +821,7 @@ impl App {
             |ui| {
                 if step != Step::Ready
                     && ui
-                        .add(
-                            egui::Button::new(RichText::new("Skip setup").color(MUTED))
-                                .frame(false),
-                        )
+                        .add(button(Icon::Next, "Skip setup").quiet().height(38.0))
                         .on_hover_text("Open the show now; set it up later under Settings")
                         .clicked()
                 {
@@ -821,18 +830,18 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     match step.next() {
                         Some(n) => {
-                            if ui.add(big("Next", true)).clicked() {
+                            if ui.add(big(Icon::Right, "Next").primary()).clicked() {
                                 self.screen = Screen::Wizard(n);
                             }
                         }
                         None => {
-                            if ui.add(big("Open show", true)).clicked() {
+                            if ui.add(big(Icon::Check, "Open show").primary()).clicked() {
                                 self.finish_wizard();
                             }
                         }
                     }
                     if let Some(b) = step.back() {
-                        if ui.add(big("Back", false)).clicked() {
+                        if ui.add(big(Icon::Left, "Back").quiet()).clicked() {
                             self.screen = Screen::Wizard(b);
                         }
                     }
@@ -850,13 +859,8 @@ impl App {
 
 // ---------------------------------------------------------------- widgets
 
-#[derive(Clone, Copy)]
-enum Icon {
-    New,
-    Open,
-    Migrate,
-}
-
+/// A large button of the start screen: the suite's symbol block over the whole height, the words
+/// and what it does beside it.
 fn action_card(
     ui: &mut egui::Ui,
     w: f32,
@@ -865,108 +869,63 @@ fn action_card(
     about: &str,
     primary: bool,
 ) -> egui::Response {
-    let h = 168.0;
+    let h = 124.0;
     let (rect, r) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
-    let hot = r.hovered();
+    let hot = r.hovered() || r.has_focus();
     let p = ui.painter();
-    let stroke = if primary {
-        AMBER.gamma_multiply(if hot { 1.0 } else { 0.7 })
-    } else if hot {
-        Color32::from_rgb(90, 96, 110)
-    } else {
-        LINE
+    p.rect_filled(rect, 4.0, if hot { HOVER } else { CARD });
+    let side = 52.0;
+    let block = Rect::from_min_size(rect.min, Vec2::new(side, h));
+    let left = CornerRadius {
+        ne: 0,
+        se: 0,
+        ..CornerRadius::same(4)
     };
-    p.rect(
-        rect,
-        CornerRadius::same(14),
-        if hot {
-            Color32::from_rgba_premultiplied(26, 28, 34, 236)
-        } else {
-            GLASS
-        },
-        Stroke::new(if primary { 1.5 } else { 1.0 }, stroke),
-        egui::StrokeKind::Inside,
+    let (fill, mark) = if primary {
+        (AMBER, ON_AMBER)
+    } else {
+        (mix(HOVER, AMBER, 0.22), AMBER)
+    };
+    p.rect_filled(block, left, fill);
+    let at = Rect::from_center_size(
+        pos2(block.center().x, rect.top() + 28.0),
+        Vec2::splat(side * 0.46),
     );
-    // Icon tile.
-    let tile = Rect::from_min_size(rect.min + Vec2::new(20.0, 20.0), Vec2::splat(40.0));
-    p.rect_filled(
-        tile,
-        CornerRadius::same(10),
-        if primary {
-            AMBER
-        } else {
-            Color32::from_rgb(40, 44, 54)
-        },
-    );
-    let ink = if primary { ON_AMBER } else { TEXT };
-    draw_icon(p, tile.shrink(11.0), icon, ink);
+    ui_buttons::paint(p, at, icon, mark);
+    if hot {
+        p.rect_stroke(
+            rect,
+            4.0,
+            Stroke::new(1.0, mix(HOVER, AMBER, 0.6)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let x = block.right() + 14.0;
     p.text(
-        rect.min + Vec2::new(20.0, 78.0),
-        egui::Align2::LEFT_TOP,
+        pos2(x, rect.top() + 28.0),
+        egui::Align2::LEFT_CENTER,
         title,
-        egui::FontId::proportional(18.0),
-        TEXT,
+        egui::FontId::proportional(17.0),
+        ui_kit::c::TEXT_STRONG,
     );
     let galley = p.layout(
         about.to_string(),
         egui::FontId::proportional(13.0),
         MUTED,
-        w - 40.0,
+        rect.right() - x - 10.0,
     );
-    p.galley(rect.min + Vec2::new(20.0, 106.0), galley, MUTED);
+    p.galley(pos2(x, rect.top() + 46.0), galley, MUTED);
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn draw_icon(p: &egui::Painter, r: Rect, icon: Icon, ink: Color32) {
-    let s = Stroke::new(2.2, ink);
-    match icon {
-        Icon::New => {
-            p.line_segment([r.center_top(), r.center_bottom()], s);
-            p.line_segment([r.left_center(), r.right_center()], s);
-        }
-        Icon::Open => {
-            // A folder.
-            let body = Rect::from_min_max(r.min + Vec2::new(0.0, 4.0), r.max);
-            p.rect_stroke(body, CornerRadius::same(2), s, egui::StrokeKind::Middle);
-            p.line_segment(
-                [r.min + Vec2::new(0.0, 4.0), r.min + Vec2::new(6.0, 0.0)],
-                s,
-            );
-            p.line_segment(
-                [r.min + Vec2::new(6.0, 0.0), r.min + Vec2::new(10.0, 4.0)],
-                s,
-            );
-        }
-        Icon::Migrate => {
-            // An arrow into a box.
-            let y = r.center().y;
-            p.line_segment([pos2(r.left(), y), pos2(r.right() - 2.0, y)], s);
-            p.line_segment(
-                [pos2(r.right() - 7.0, y - 5.0), pos2(r.right() - 2.0, y)],
-                s,
-            );
-            p.line_segment(
-                [pos2(r.right() - 7.0, y + 5.0), pos2(r.right() - 2.0, y)],
-                s,
-            );
-            p.line_segment([r.left_top(), r.left_top() + Vec2::new(6.0, 0.0)], s);
-            p.line_segment([r.left_top(), r.left_bottom() - Vec2::new(0.0, 0.0)], s);
-            p.line_segment([r.left_bottom(), r.left_bottom() + Vec2::new(6.0, 0.0)], s);
-        }
-    }
-}
-
-/// The Lantern mark: a warm light in a frame.
+/// The Lantern mark: a light in a frame.
 fn lantern_mark(p: &egui::Painter, r: Rect) {
     let c = r.center();
-    for (rad, a) in [(22.0, 0.10), (15.0, 0.18), (9.0, 0.45)] {
-        p.circle_filled(c, rad, AMBER.gamma_multiply(a));
-    }
-    p.circle_filled(c, 5.0, Color32::from_rgb(255, 236, 190));
-    let s = Stroke::new(1.6, AMBER);
-    let body = Rect::from_center_size(c + Vec2::new(0.0, 2.0), Vec2::new(22.0, 26.0));
-    p.rect_stroke(body, CornerRadius::same(5), s, egui::StrokeKind::Middle);
+    let s = Stroke::new(2.0, AMBER);
+    let body = Rect::from_center_size(c + Vec2::new(0.0, 2.0), Vec2::new(24.0, 30.0));
+    p.circle_filled(body.center(), 5.0, AMBER);
+    p.rect_stroke(body, CornerRadius::same(4), s, egui::StrokeKind::Middle);
     p.line_segment(
         [
             body.center_top() + Vec2::new(-5.0, -4.0),
@@ -987,10 +946,14 @@ fn recent_row(ui: &mut egui::Ui, p: &Path) -> egui::Response {
     let there = p.exists();
     let painter = ui.painter();
     if r.hovered() {
-        painter.rect_filled(rect, CornerRadius::same(8), Color32::from_rgb(34, 37, 45));
+        painter.rect_filled(rect, CornerRadius::same(2), HOVER);
     }
-    let dot = pos2(rect.left() + 18.0, rect.center().y);
-    painter.circle_filled(dot, 4.0, if there { AMBER } else { LINE });
+    let at = Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), Vec2::splat(14.0));
+    if there {
+        ui_buttons::paint(painter, at, Icon::File, AMBER);
+    } else {
+        ui_kit::status_mark(painter, at, Status::Off);
+    }
     painter.text(
         pos2(rect.left() + 34.0, rect.center().y - 8.0),
         egui::Align2::LEFT_CENTER,
@@ -1042,7 +1005,7 @@ fn path_field(ui: &mut egui::Ui, p: &Path, empty: &str) {
     Frame::new()
         .fill(BG)
         .stroke(Stroke::new(1.0, LINE))
-        .corner_radius(CornerRadius::same(6))
+        .corner_radius(CornerRadius::same(4))
         .inner_margin(Margin::symmetric(8, 4))
         .show(ui, |ui| {
             ui.set_width(300.0);
@@ -1054,9 +1017,9 @@ fn path_field(ui: &mut egui::Ui, p: &Path, empty: &str) {
 
 fn form_card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     Frame::new()
-        .fill(Color32::from_rgba_premultiplied(18, 20, 25, 242))
+        .fill(PANEL)
         .stroke(Stroke::new(1.0, LINE))
-        .corner_radius(CornerRadius::same(14))
+        .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(28, 24))
         .show(ui, |ui| {
             ui.set_max_width(760.0);
@@ -1074,35 +1037,30 @@ fn steps_bar(ui: &mut egui::Ui, now: Step) {
     let y = rect.top() + 12.0;
     for (i, (s, label)) in STEPS.iter().enumerate() {
         let x = rect.left() + seg * i as f32 + 12.0;
-        let c = pos2(x, y);
+        let block = Rect::from_center_size(pos2(x, y), Vec2::splat(24.0));
         let done = i < now.index();
         let here = *s == now;
-        if done {
-            p.circle_filled(c, 11.0, AMBER.gamma_multiply(0.85));
-            let s = Stroke::new(2.0, Color32::BLACK);
-            p.line_segment([c + Vec2::new(-5.0, 0.0), c + Vec2::new(-1.5, 4.0)], s);
-            p.line_segment([c + Vec2::new(-1.5, 4.0), c + Vec2::new(5.0, -4.0)], s);
-        } else if here {
-            p.circle_filled(c, 11.0, AMBER);
-            p.text(
-                c,
-                egui::Align2::CENTER_CENTER,
-                (i + 1).to_string(),
-                egui::FontId::proportional(13.0),
-                Color32::BLACK,
-            );
+        let (fill, ink) = if here {
+            (AMBER, ON_AMBER)
+        } else if done {
+            (mix(HOVER, AMBER, 0.22), AMBER)
         } else {
-            p.circle_stroke(c, 10.0, Stroke::new(1.5, LINE));
+            (HOVER, MUTED)
+        };
+        p.rect_filled(block, 4.0, fill);
+        if done {
+            ui_buttons::paint(p, block.shrink(6.5), Icon::Check, ink);
+        } else {
             p.text(
-                c,
+                block.center(),
                 egui::Align2::CENTER_CENTER,
                 (i + 1).to_string(),
-                egui::FontId::proportional(13.0),
-                MUTED,
+                egui::FontId::proportional(14.0),
+                ink,
             );
         }
         let text = p.text(
-            pos2(x + 18.0, y),
+            pos2(x + 20.0, y),
             egui::Align2::LEFT_CENTER,
             *label,
             egui::FontId::proportional(14.0),

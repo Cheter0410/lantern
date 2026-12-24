@@ -149,15 +149,13 @@ impl App {
             return;
         }
         ui.label(
-            RichText::new(" TEST PICTURE ON AIR ")
-                .strong()
-                .size(13.0)
+            RichText::new(" Test picture on air ")
                 .color(Color32::WHITE)
-                .background_color(DANGER),
+                .background_color(MODE_LIVE),
         )
         .on_hover_text("The outputs show the test picture instead of the slides");
         if ui
-            .add(egui::Button::new(RichText::new("Turn off").size(13.0)).corner_radius(6))
+            .add(button(Icon::Close, "Turn off").small())
             .on_hover_text("Back to the slides")
             .clicked()
         {
@@ -171,7 +169,7 @@ impl App {
         ui.add_space(10.0);
         ui.checkbox(
             &mut self.test.on,
-            RichText::new("Test picture on the outputs").strong(),
+            RichText::new("Test picture on the outputs").color(ui_kit::c::TEXT_STRONG),
         );
         ui.label(
             RichText::new(

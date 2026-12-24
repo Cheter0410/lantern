@@ -119,7 +119,8 @@ impl App {
     }
 
     /// The badge in the top bar (nothing while all is well).
-    pub(super) fn health_badge(&mut self, ui: &mut egui::Ui) {
+    /// `keep`: the width to leave for the rest of the bar.
+    pub(super) fn health_badge(&mut self, ui: &mut egui::Ui, keep: f32) {
         let m = &self.health.monitor;
         let Some(worst) = m.worst() else {
             self.health.open = false;
@@ -128,52 +129,50 @@ impl App {
         let n = m.issues.len();
         let color = match worst {
             Level::Error => DANGER,
-            Level::Warn => AMBER,
+            Level::Warn => WARN,
         };
         let text = if n == 1 {
             m.issues[0].title.clone()
         } else {
             format!("{n} problems")
         };
-        let font = egui::FontId::proportional(13.5);
-        let g = ui
-            .painter()
-            .layout_no_wrap(text.clone(), font, Color32::WHITE);
-        let w = (g.size().x + 42.0).min(340.0);
-        let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::click());
+        let ink = ui_kit::c::TEXT_STRONG;
+        let h = ui_buttons::H;
+        let room = (ui.available_width() - keep - h - 20.0).clamp(40.0, 300.0);
+        let mut job = egui::text::LayoutJob::single_section(
+            text.clone(),
+            egui::TextFormat::simple(egui::FontId::proportional(14.0), ink),
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+        let g = ui.painter().layout_job(job);
+        let w = g.size().x + h + 20.0;
+        let (r, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
         resp.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Health: {text}"))
         });
-        // A new problem: the badge pulses for a few seconds.
-        let flash = m.flashing();
-        let pulse = if flash {
-            let t = m.new_at.map_or(0.0, |t| t.elapsed().as_secs_f32());
-            ui.ctx().request_repaint_after(Duration::from_millis(30));
-            0.5 + 0.5 * (t * std::f32::consts::TAU * 1.5).cos()
-        } else {
-            0.0
+        // A new problem: the badge blinks for a few seconds.
+        let lit = m.flashing() && {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+            m.new_at
+                .is_some_and(|t| t.elapsed().as_millis() / 400 % 2 == 0)
         };
-        let fill = color.gamma_multiply(0.22 + 0.5 * pulse);
         let p = ui.painter();
-        p.rect(
-            r,
-            CornerRadius::same(7),
-            fill,
-            Stroke::new(1.0, color),
-            egui::StrokeKind::Inside,
-        );
-        warning_sign(p, pos2(r.left() + 16.0, r.center().y), color);
-        let clip = Rect::from_min_max(
-            pos2(r.left() + 30.0, r.top()),
-            pos2(r.right() - 8.0, r.bottom()),
-        );
-        p.with_clip_rect(clip).galley(
-            pos2(r.left() + 30.0, r.center().y - g.size().y / 2.0),
+        p.rect_filled(r, 4.0, mix(PANEL, color, if lit { 0.5 } else { 0.2 }));
+        let block = Rect::from_min_size(r.min, Vec2::splat(h));
+        let left = CornerRadius {
+            ne: 0,
+            se: 0,
+            ..CornerRadius::same(4)
+        };
+        p.rect_filled(block, left, color);
+        ui_buttons::paint(p, block.shrink(h * 0.24), Icon::Warning, ui_kit::c::INK);
+        p.galley(
+            pos2(block.right() + 10.0, r.center().y - g.size().y / 2.0),
             g,
-            Color32::WHITE,
+            ink,
         );
         if resp
-            .on_hover_text("Output problems – click for details")
+            .on_hover_text(format!("{text} – click for details"))
             .clicked()
         {
             self.health.open = !self.health.open;
@@ -193,20 +192,18 @@ impl App {
                 Frame::new()
                     .fill(PANEL)
                     .stroke(Stroke::new(1.0, LINE))
-                    .corner_radius(CornerRadius::same(10))
+                    .corner_radius(CornerRadius::same(6))
                     .inner_margin(Margin::same(14))
-                    .shadow(egui::Shadow {
-                        offset: [0, 6],
-                        blur: 18,
-                        spread: 0,
-                        color: Color32::from_black_alpha(140),
-                    })
+                    .shadow(ui.visuals().popup_shadow)
                     .show(ui, |ui| {
                         ui.set_width(420.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Output health").small().color(MUTED));
+                            heading(ui, "Output health");
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.small_button("Close").clicked() {
+                                if ui
+                                    .add(icon_only(Icon::Close, "Close").quiet().small())
+                                    .clicked()
+                                {
                                     close = true;
                                 }
                             });
@@ -220,13 +217,13 @@ impl App {
                             }
                             let color = match i.level {
                                 Level::Error => DANGER,
-                                Level::Warn => AMBER,
+                                Level::Warn => WARN,
                             };
                             ui.horizontal(|ui| {
                                 let (r, _) =
                                     ui.allocate_exact_size(Vec2::new(18.0, 18.0), Sense::hover());
-                                warning_sign(ui.painter(), r.center(), color);
-                                ui.label(RichText::new(&i.title).strong().color(color));
+                                ui_kit::status_mark(ui.painter(), r.shrink(2.0), status_of(color));
+                                ui.label(RichText::new(&i.title).color(color));
                                 if let Some(d) = self.health.monitor.since(i.key) {
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         ui.label(RichText::new(since_text(d)).small().color(MUTED));
@@ -234,14 +231,14 @@ impl App {
                                 }
                             });
                             ui.label(RichText::new(&i.detail).color(TEXT));
-                            let tab = match i.area {
-                                Area::Output => "Output settings",
-                                Area::Audio => "Audio settings",
-                                Area::Timecode => "Timecode settings",
-                                Area::Stage => "Stage settings",
-                                Area::Network => "Network settings",
+                            let (icon, tab) = match i.area {
+                                Area::Output => (Icon::Screen, "Output settings"),
+                                Area::Audio => (Icon::Sound, "Audio settings"),
+                                Area::Timecode => (Icon::Clock, "Timecode settings"),
+                                Area::Stage => (Icon::User, "Stage settings"),
+                                Area::Network => (Icon::Network, "Network settings"),
                             };
-                            if ui.small_button(tab).clicked() {
+                            if ui.add(button(icon, tab).quiet().small()).clicked() {
                                 goto = Some(i.area);
                             }
                         }
@@ -276,20 +273,4 @@ fn since_text(d: Duration) -> String {
     } else {
         format!("for {} min", s / 60)
     }
-}
-
-/// A small warning triangle with "!" (painted: no font has to have it).
-fn warning_sign(p: &egui::Painter, c: egui::Pos2, color: Color32) {
-    let (w, h) = (15.0, 13.0);
-    let pts = vec![
-        pos2(c.x, c.y - h / 2.0),
-        pos2(c.x + w / 2.0, c.y + h / 2.0),
-        pos2(c.x - w / 2.0, c.y + h / 2.0),
-    ];
-    p.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
-    p.line_segment(
-        [pos2(c.x, c.y - 2.5), pos2(c.x, c.y + 2.0)],
-        Stroke::new(1.8, Color32::BLACK),
-    );
-    p.circle_filled(pos2(c.x, c.y + 4.4), 1.0, Color32::BLACK);
 }

@@ -158,11 +158,7 @@ impl App {
                                 "Asked for once on each device."
                             })
                             .small()
-                            .color(if w.pin.trim().is_empty() {
-                                AMBER
-                            } else {
-                                MUTED
-                            }),
+                            .color(if w.pin.trim().is_empty() { WARN } else { MUTED }),
                         );
                     });
                     ui.end_row();
@@ -193,7 +189,7 @@ impl App {
             let side = 132.0;
             let (r, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
             let p = ui.painter();
-            p.rect_filled(r, 6.0, Color32::WHITE);
+            p.rect_filled(r, 2.0, Color32::WHITE);
             let quiet = 3.0;
             let cell = side / (n as f32 + 2.0 * quiet);
             for y in 0..n {
@@ -215,10 +211,20 @@ impl App {
                 // address changes; the address works everywhere.
                 let named = self.net.web_url();
                 if let Some(n) = &named {
-                    ui.label(RichText::new(n).monospace().size(16.0).strong());
+                    ui.label(
+                        RichText::new(n)
+                            .monospace()
+                            .size(16.0)
+                            .color(ui_kit::c::TEXT_STRONG),
+                    );
                     ui.label(RichText::new(format!("or {url}")).monospace().color(MUTED));
                 } else {
-                    ui.label(RichText::new(&url).monospace().size(16.0).strong());
+                    ui.label(
+                        RichText::new(&url)
+                            .monospace()
+                            .size(16.0)
+                            .color(ui_kit::c::TEXT_STRONG),
+                    );
                 }
                 let stage = format!("{}/stage", named.as_deref().unwrap_or(&url));
                 ui.label(

@@ -2,160 +2,208 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
-<meta name="theme-color" content="#0c0d10">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1114">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Lantern Remote</title>
 <style>
   :root {
-    --bg: #0f1114; --panel: #15181c; --card: #1c1f25; --line: #2d323a;
-    --text: #eceef1; --muted: #a6acb6; --go: #16a34a; --go-hi: #1cb454;
-    --now: #3b82f6; --next: #22c55e; --red: #f0524f; --red-bg: #3a1416;
-    --amber: #ffc45c; --amber-bg: #342812;
+    --bg: #0f1114; --panel: #15181c; --card: #1c1f25; --btn: #262b33; --line: #2d323a;
+    --text: #eceef1; --muted: #a6acb6; --ink: #0c0e10;
+    --brand: #ffc45c; --on-brand: #1e1404;
+    --now: #4c8df6; --next: #22c55e; --go: #16a34a; --red: #f0524f; --live: #be2626;
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  [hidden] { display: none !important; }
   html, body { margin: 0; background: var(--bg); color: var(--text);
-    font: 15px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-  body { padding: max(12px, env(safe-area-inset-top)) 14px max(16px, env(safe-area-inset-bottom)); }
+    font: 16px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  /* The dock at the bottom covers this much. */
+  body { padding: max(12px, env(safe-area-inset-top)) 14px calc(186px + env(safe-area-inset-bottom)); }
   header { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
-  .brand { color: var(--amber); font-weight: 700; font-size: 18px; }
   .show { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
-  .clock { font: 600 16px ui-monospace, Menlo, monospace; color: var(--muted); }
-  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
-  .dot.ok { background: var(--next); } .dot.bad { background: var(--red); }
-  .live { background: var(--red); color: #fff; font-weight: 700; font-size: 12px; padding: 2px 6px; border-radius: 4px; }
-  .pics { display: grid; grid-template-columns: 1.6fr 1fr; gap: 10px; }
-  @media (max-width: 420px) { .pics { grid-template-columns: 1fr; } .next .frame { max-width: 62%; } }
-  .label { font-size: 12px; font-weight: 700; letter-spacing: .04em; margin: 0 0 5px; display: flex; gap: 8px; }
-  .label span { color: var(--muted); font-weight: 400; letter-spacing: 0; }
+  .clock { font: 600 16px ui-monospace, Menlo, monospace; color: var(--muted); white-space: nowrap; }
+  .live { background: var(--live); color: #fff; font-weight: 700; font-size: 13px; padding: 2px 7px; border-radius: 2px; }
+  .stagelink { display: block; color: var(--text); padding: 4px 0 16px; text-underline-offset: 3px; }
+  /* The buttons of the suite: a block with a symbol on the left, the word beside it. */
+  button { --h: 48px; --own: var(--brand); --mark: var(--on-brand); --block: var(--own);
+    font: inherit; font-size: 16px; color: var(--text); background: var(--btn); border: 0; border-radius: 4px; height: var(--h);
+    padding: 0; display: flex; align-items: center; overflow: hidden; text-align: left; cursor: pointer; touch-action: manipulation; }
+  button svg { flex: none; width: var(--h); height: var(--h); background: var(--block); color: var(--mark); }
+  button span { flex: 1; min-width: 0; padding: 0 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  button:active { filter: brightness(.82); }
+  button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+  button:disabled { background: var(--card); color: var(--muted); --block: var(--btn); --mark: var(--muted); cursor: default; }
+  button.quiet { --block: #564d3c; --mark: var(--own); }
+  button.danger { --own: var(--live); --mark: #fff; }
+  button.primary, button.on { background: var(--own); color: var(--mark); --block: #2e281b; }
+  button.primary svg, button.on svg { color: var(--own); }
+  button.danger.on { --block: #251113; } button.danger.on svg { color: #fff; }
+  symbol { overflow: visible; }
+  svg { fill: none; stroke: currentColor; stroke-width: .21; stroke-linecap: round; stroke-linejoin: round; }
+  .f { fill: currentColor; stroke-width: .06; }
+  .pics { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 12px; }
+  .label { font-size: 15px; font-weight: 700; margin: 0 0 5px; display: flex; gap: 8px; white-space: nowrap; overflow: hidden; }
+  .label span { color: var(--muted); font-weight: 400; overflow: hidden; text-overflow: ellipsis; }
   .now .label { color: var(--now); } .next .label { color: var(--next); }
-  .frame { position: relative; aspect-ratio: 16 / 9; background: #000; border-radius: 6px; overflow: hidden; border: 2px solid var(--now); }
-  .next .frame { border: 1px solid var(--next); }
+  .frame { position: relative; aspect-ratio: 16 / 9; background: #000; border-radius: 2px; overflow: hidden; outline: 2px solid var(--now); }
+  .next .frame { outline: 1px solid var(--next); }
   .frame img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: none; }
   .frame .empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); }
-  .frame.black { border-color: var(--red); }
-  .frame.black::after { content: "BLACKOUT"; position: absolute; inset: 0; display: grid; place-items: center;
-    background: rgba(0,0,0,.94); color: var(--red); font-weight: 700; letter-spacing: .06em; }
+  .frame.black { outline-color: var(--red); }
+  .frame.black::after { content: "Blackout"; position: absolute; inset: 0; display: grid; place-items: center;
+    background: rgba(0,0,0,.94); color: var(--red); font-weight: 700; font-size: 20px; }
   .title { margin-top: 6px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .sub { color: var(--muted); font-size: 13px; }
-  .transport { display: grid; grid-template-columns: 1fr 2.2fr; gap: 10px; margin-top: 14px; }
-  button { font: inherit; color: var(--text); background: var(--card); border: 0; border-radius: 6px;
-    padding: 0 12px; min-height: 52px; cursor: pointer; touch-action: manipulation; }
-  button:active { filter: brightness(1.25); }
-  button:disabled { opacity: .45; }
-  .go { background: var(--go); color: #fff; min-height: 96px; display: flex; justify-content: space-between;
-    align-items: center; padding: 0 20px; }
-  .go b { font-size: 34px; } .go small { font-size: 15px; opacity: .9; }
-  .go:disabled { background: var(--card); color: var(--muted); }
-  .back { min-height: 96px; font-size: 20px; }
-  .row { display: flex; gap: 10px; margin-top: 10px; }
-  .row > * { flex: 1; }
-  .blackout { background: var(--red-bg); color: var(--red); font-weight: 700; }
-  .blackout.on { background: var(--red); color: #fff; }
-  .video { background: var(--card); }
-  .section { background: var(--panel); border-radius: 6px; padding: 12px; margin-top: 14px; }
-  .section h2 { font-size: 12px; color: var(--muted); margin: 0 0 8px; }
-  .timer { display: flex; align-items: center; gap: 10px; }
-  .timer .t { font: 700 30px ui-monospace, Menlo, monospace; flex: 1; }
-  .timer button { min-height: 44px; flex: none; }
-  .msg { display: flex; gap: 8px; margin-top: 10px; }
-  .msg input { flex: 1; min-width: 0; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line);
-    border-radius: 6px; padding: 10px; }
-  .msg button { min-height: 44px; }
-  .onstage { margin-top: 8px; background: var(--amber-bg); color: var(--amber); border-radius: 6px; padding: 8px 10px; display: none;
-    justify-content: space-between; align-items: center; gap: 8px; }
-  .onstage button { min-height: 34px; background: transparent; color: var(--amber); text-decoration: underline; padding: 0; }
-  .notes { white-space: pre-wrap; font-size: 17px; max-height: 40vh; overflow: auto; }
-  .notes.none { color: var(--muted); font-size: 15px; }
-  details summary { color: var(--muted); cursor: pointer; margin-top: 16px; }
-  .reset { background: var(--amber-bg); color: var(--amber); width: 100%; margin-top: 10px; }
-  .overlay { position: fixed; inset: 0; background: rgba(8,9,12,.94); display: none; place-items: center; z-index: 9; }
-  .overlay .box { background: var(--panel); border-radius: 6px; padding: 22px; width: min(340px, 90vw); text-align: center; }
-  .overlay input { font: 600 26px ui-monospace, Menlo, monospace; text-align: center; width: 100%; margin: 14px 0;
-    padding: 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); letter-spacing: .3em; }
-  .overlay button { width: 100%; background: var(--amber); color: #000; font-weight: 700; }
-  .stagelink { color: var(--muted); font-size: 13px; text-decoration: none; border: 1px solid var(--line);
-    border-radius: 6px; padding: 3px 8px; }
-  /* A computer or a tablet across: two columns that fit the window, nothing to scroll. Pictures and
-     GO on the left; countdown, message and notes on the right (the notes scroll in their box). */
+  .sub { color: var(--muted); font-size: 14px; }
+  /* The show buttons stay in reach of the thumb. */
+  .dock { position: fixed; left: 0; right: 0; bottom: 0; background: var(--panel); border-top: 1px solid var(--line); z-index: 5;
+    padding: 12px 14px calc(12px + env(safe-area-inset-bottom)); display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .row { display: flex; gap: 12px; }
+  .row > * { flex: 1; min-width: 0; }
+  .transport { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.9fr); gap: 12px; }
+  .transport button { --h: 88px; position: relative; }
+  #back { --h: 88px; }
+  #back svg { width: 46px; } #back span { padding: 0 4px 0 10px; font-size: 19px; font-weight: 600; }
+  #go { --own: var(--go); --mark: var(--ink); --block: #0d2318; }
+  #go b { font-size: 32px; line-height: 1.05; display: block; }
+  #go small { font-size: 15px; display: block; overflow: hidden; text-overflow: ellipsis; }
+  #go:disabled { background: var(--card); color: var(--muted); --block: var(--btn); } #go:disabled svg { color: var(--muted); }
+  .section { background: var(--panel); border-radius: 4px; padding: 12px; margin-top: 16px; }
+  .section h2 { font-size: 15px; font-weight: 600; margin: 0 0 8px; border-left: 3px solid var(--brand); padding-left: 8px; line-height: 1.1; }
+  .timer { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+  .timer .t { font: 700 30px ui-monospace, Menlo, monospace; flex: 1; white-space: nowrap; }
+  .timer .state { font: 14px -apple-system, "Segoe UI", Roboto, sans-serif; display: block; }
+  .msg { display: flex; gap: 10px; margin-top: 12px; }
+  .msg input { flex: 1; min-width: 0; font: inherit; color: var(--text); background: var(--bg); border: 1px solid #6b7280;
+    border-radius: 4px; padding: 0 12px; height: 48px; }
+  .onstage { margin-top: 10px; border-left: 3px solid var(--brand); background: var(--card); padding: 8px 8px 8px 12px;
+    display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+  .onstage > span { overflow-wrap: anywhere; } .onstage small { display: block; color: var(--muted); font-size: 14px; }
+  .onstage button { flex: none; }
+  .notes { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 18px; }
+  .notes.none { color: var(--muted); font-size: 16px; }
+  details { margin-top: 12px; } details summary { color: var(--muted); cursor: pointer; padding: 12px 0; }
+  details button { width: 100%; } details .row { margin-top: 10px; }
+  .overlay { position: fixed; inset: 0; background: rgba(10,11,14,.96); display: none; place-items: center; z-index: 9; cursor: auto; }
+  .overlay .box { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 20px; width: min(340px, 90vw); }
+  .overlay p { margin: 8px 0 0; color: var(--muted); font-size: 15px; }
+  .overlay .wrong { color: var(--red); }
+  .overlay input { font: 600 26px ui-monospace, Menlo, monospace; text-align: center; width: 100%; margin: 16px 0;
+    padding: 10px; border-radius: 4px; border: 1px solid #6b7280; background: var(--bg); color: var(--text); letter-spacing: .3em; }
+  .overlay button { width: 100%; }
+  .brand { color: var(--brand); font-weight: 700; font-size: 18px; }
+  .lost { position: fixed; left: 12px; right: 12px; top: max(10px, env(safe-area-inset-top)); background: var(--live);
+    color: #fff; border-radius: 4px; display: none; align-items: center; font-weight: 600; font-size: 15px; z-index: 10; }
+  .lost svg { flex: none; width: 44px; height: 44px; } .lost span { padding: 10px 14px 10px 0; }
+  @media (max-width: 420px) { .label .of { display: none; } .timer .t { flex-basis: 100%; } .timer button { flex: 1; } #go svg { width: 60px; }
+    #back svg { width: 38px; } #back span { padding: 0 2px 0 8px; font-size: 17px; } }
+  @media (max-width: 360px) { .dock .row button svg { width: 38px; } .dock .row button span { padding: 0 6px 0 8px; font-size: 15px; } }
+  /* A phone across: the dock is one row. */
+  @media (max-height: 499px) and (min-width: 560px) {
+    body { padding-bottom: calc(88px + env(safe-area-inset-bottom)); }
+    .dock { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .dock .row button span { padding: 0 8px; font-size: 15px; } #go svg { width: 44px; } .transport button, #back { --h: 60px; } .dock .row button { --h: 60px; } #go b { font-size: 24px; }
+    #back svg { width: 44px; }
+    .frame { max-height: 42vh; }
+  }
+  /* A computer or a tablet across: two columns that fit the window, nothing to scroll. */
   @media (min-width: 860px) and (min-height: 500px) {
     html, body { height: 100%; overflow: hidden; }
-    body { display: flex; flex-direction: column; }
+    body { display: flex; flex-direction: column; padding-bottom: 14px; }
     header { flex: none; }
-    .layout { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr); gap: 18px; }
+    .layout { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(320px, 1fr); gap: 18px; }
     .left, .right { min-height: 0; display: flex; flex-direction: column; }
+    .left { justify-content: space-between; }
     .right > .section:first-child { margin-top: 0; }
-    .frame { max-width: calc((100vh - 330px) * 16 / 9); }
-    .next .frame { max-width: calc((100vh - 330px) * 16 / 9 * .62); }
+    .frame { max-width: calc((100vh - 350px) * 16 / 9); }
+    .next .frame { max-width: calc((100vh - 350px) * 16 / 9 * .62); }
+    .dock { position: static; background: none; border: 0; padding: 14px 0 0; }
     .notesSection { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-    .notes { max-height: none; flex: 1; min-height: 0; }
-    details summary { margin-top: 10px; }
+    .notes { flex: 1; min-height: 0; overflow: auto; }
   }
-  .lost { position: fixed; left: 14px; right: 14px; bottom: max(14px, env(safe-area-inset-bottom)); background: var(--red);
-    color: #fff; border-radius: 6px; padding: 10px 14px; display: none; font-weight: 600; }
 </style>
 </head>
 <body>
+<!-- The same shapes as ui_buttons.rs (a test compares them). -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-Next" viewBox="-2.17 -2.17 4.34 4.34"><path d="M-0.8 -0.85 0.45 0 -0.8 0.85z" class="f"/><path d="M0.75 -0.85 0.75 0.85"/></symbol>
+  <symbol id="i-Previous" viewBox="-2.17 -2.17 4.34 4.34"><path d="M0.8 -0.85 -0.45 0 0.8 0.85z" class="f"/><path d="M-0.75 -0.85 -0.75 0.85"/></symbol>
+  <symbol id="i-EyeOff" viewBox="-2.17 -2.17 4.34 4.34"><path d="M-0.95 0 -0.5 -0.5 0 -0.65 0.5 -0.5 0.95 0 0.5 0.5 0 0.65 -0.5 0.5 -0.95 0"/><path d="M-0.8 0.85 0.8 -0.85"/></symbol>
+  <symbol id="i-Play" viewBox="-2.17 -2.17 4.34 4.34"><path d="M-0.6 -0.9 0.9 0 -0.6 0.9z" class="f"/></symbol>
+  <symbol id="i-Pause" viewBox="-2.17 -2.17 4.34 4.34"><path d="M-0.7 -0.9 -0.2 -0.9 -0.2 0.9 -0.7 0.9z" class="f"/><path d="M0.2 -0.9 0.7 -0.9 0.7 0.9 0.2 0.9z" class="f"/></symbol>
+  <symbol id="i-Refresh" viewBox="-2.17 -2.17 4.34 4.34"><path d="M0.8 -0.25 0.45 -0.7 0 -0.85 -0.5 -0.7 -0.82 -0.25 -0.82 0.25 -0.5 0.7 0 0.85 0.5 0.7 0.8 0.3"/><path d="M0.85 -0.85 0.85 -0.22 0.25 -0.22"/></symbol>
+  <symbol id="i-Export" viewBox="-2.17 -2.17 4.34 4.34"><path d="M0 0.4 0 -0.9"/><path d="M-0.45 -0.45 0 -0.9 0.45 -0.45"/><path d="M-0.9 0.3 -0.9 0.9 0.9 0.9 0.9 0.3"/></symbol>
+  <symbol id="i-Close" viewBox="-2.17 -2.17 4.34 4.34"><path d="M-0.75 -0.75 0.75 0.75"/><path d="M0.75 -0.75 -0.75 0.75"/></symbol>
+  <symbol id="i-Stop" viewBox="-2.17 -2.17 4.34 4.34"><path d="M-0.75 -0.75 0.75 -0.75 0.75 0.75 -0.75 0.75z" class="f"/></symbol>
+  <symbol id="i-Check" viewBox="-2.17 -2.17 4.34 4.34"><path d="M-0.85 0.05 -0.25 0.7 0.9 -0.65"/></symbol>
+  <symbol id="i-Unlock" viewBox="-2.17 -2.17 4.34 4.34"><path d="M-0.7 -0.1 0.7 -0.1 0.7 0.9 -0.7 0.9 -0.7 -0.1"/><path d="M-0.42 -0.1 -0.42 -0.6 -0.2 -0.92 0.2 -0.92 0.42 -0.6"/></symbol>
+  <symbol id="i-Warning" viewBox="-2.17 -2.17 4.34 4.34"><path d="M0 -0.9 0.95 0.8 -0.95 0.8 0 -0.9"/><path d="M0 -0.25 0 0.3"/><circle cx="0" cy="0.55" r="0.11" class="f"/></symbol>
+</svg>
 <header>
-  <span class="dot" id="dot"></span>
   <span class="brand">Lantern</span>
   <span class="live" id="live" hidden>LIVE</span>
   <span class="show" id="show"></span>
-  <a class="stagelink" id="stageLink" href="/stage" target="_blank">Stage view</a>
   <span class="clock" id="clock">--:--:--</span>
 </header>
 
 <main class="layout">
 <div class="left">
-
 <div class="pics">
   <div class="now">
-    <div class="label">NOW <span id="nowLabel">–</span></div>
-    <div class="frame" id="nowFrame"><img id="nowImg" alt=""><div class="empty" id="nowEmpty">Black</div></div>
+    <div class="label">Now <span id="nowLabel">–</span></div>
+    <div class="frame" id="nowFrame"><img id="nowImg" alt="The slide now"><div class="empty" id="nowEmpty">Black</div></div>
   </div>
   <div class="next">
-    <div class="label">NEXT <span id="nextLabel">–</span></div>
-    <div class="frame" id="nextFrame"><img id="nextImg" alt=""><div class="empty" id="nextEmpty">End</div></div>
+    <div class="label">Next <span id="nextLabel">–</span></div>
+    <div class="frame"><img id="nextImg" alt="The slide next"><div class="empty" id="nextEmpty">End</div></div>
     <div class="title" id="nextTitle"></div>
     <div class="sub" id="nextHow"></div>
   </div>
 </div>
 
-<div class="transport">
-  <button class="back" id="back" aria-label="GO minus">GO−</button>
-  <button class="go" id="go" aria-label="GO plus"><b>GO+</b><small id="goWhat">–</small></button>
-</div>
-<div class="row">
-  <button class="blackout" id="blackout">Blackout</button>
-  <button class="video" id="video" hidden>Play / pause video</button>
+<div class="dock">
+  <div class="row">
+    <button class="danger" id="blackout" aria-pressed="false"><svg><use href="#i-EyeOff"/></svg><span id="blackoutText">Blackout</span></button>
+    <button class="quiet" id="video" hidden><svg><use id="videoIcon" href="#i-Play"/></svg><span id="videoText">Play video</span></button>
+  </div>
+  <div class="transport">
+    <button class="quiet" id="back" aria-label="GO minus, one back"><svg><use href="#i-Previous"/></svg><span>GO−</span></button>
+    <button class="primary" id="go" aria-label="GO plus"><svg><use href="#i-Next"/></svg><span><b>GO+</b><small id="goWhat">–</small></span></button>
+  </div>
 </div>
 </div>
 
 <div class="right">
-
-<div class="section">
-  <h2>Countdown · stage</h2>
-  <div class="timer">
-    <span class="t" id="timer">--:--</span>
-    <button id="timerBtn">Start</button>
-    <button id="timerReset">Reset</button>
-  </div>
-  <div class="msg">
-    <input id="msg" placeholder="Message to the stage…" maxlength="300" enterkeyhint="send">
-    <button id="send">Send</button>
-  </div>
-  <div class="onstage" id="onstage"><span id="onstageText"></span><button id="clearMsg">Clear</button></div>
-</div>
-
-<div class="section notesSection">
+<section class="section notesSection">
   <h2>Notes</h2>
   <div class="notes none" id="notes">No notes on this slide</div>
-</div>
+</section>
 
-<details>
+<section class="section">
+  <h2>Stage countdown and message</h2>
+  <div class="timer">
+    <span class="t"><span id="timer">--:--</span><span class="state" id="timerState"></span></span>
+    <button id="timerBtn"><svg><use id="timerIcon" href="#i-Play"/></svg><span id="timerText">Start</span></button>
+    <button class="quiet" id="timerReset"><svg><use href="#i-Refresh"/></svg><span>Reset</span></button>
+  </div>
+  <div class="msg">
+    <input id="msg" placeholder="Message to the stage" aria-label="Message to the stage" maxlength="300" enterkeyhint="send">
+    <button id="send"><svg><use href="#i-Export"/></svg><span>Send</span></button>
+  </div>
+  <div class="onstage" id="onstage" hidden><span><small>On stage now</small><span id="onstageText"></span></span>
+    <button class="quiet" id="clearMsg"><svg><use href="#i-Close"/></svg><span>Clear</span></button></div>
+</section>
+
+<details id="more">
   <summary>More</summary>
-  <button class="reset" id="reset">Reset – back to black before the first slide</button>
+  <a class="stagelink" href="/stage" target="_blank">Open the stage view (for a tablet on stage)</a>
+  <button class="quiet" id="reset"><svg><use href="#i-Stop"/></svg><span>Reset the show to black</span></button>
+  <div id="resetSure" hidden>
+    <div class="sub">The outputs go black; GO+ starts again with the first slide.</div>
+    <div class="row">
+      <button class="danger" id="resetYes"><svg><use href="#i-Stop"/></svg><span>Reset now</span></button>
+      <button class="quiet" id="resetNo"><svg><use href="#i-Close"/></svg><span>Keep running</span></button>
+    </div>
+  </div>
 </details>
 </div>
 </main>
@@ -163,107 +211,152 @@
 <div class="overlay" id="pinBox">
   <div class="box">
     <div class="brand">Lantern Remote</div>
-    <div class="sub" style="margin-top:6px">Enter the PIN shown in Lantern under Settings › Network.</div>
-    <input id="pin" inputmode="numeric" autocomplete="off" maxlength="12">
-    <button id="pinOk">Connect</button>
+    <p>Enter the PIN shown in Lantern under Settings › Network.</p>
+    <p class="wrong" id="pinWrong" hidden>That PIN was not right.</p>
+    <input id="pin" inputmode="text" autocomplete="off" autocapitalize="off" maxlength="12" aria-label="PIN">
+    <button class="primary" id="pinOk"><svg><use href="#i-Unlock"/></svg><span>Connect</span></button>
   </div>
 </div>
-<div class="lost" id="lost">Connection to Lantern lost – trying again…</div>
+<div class="lost" id="lost" role="alert"><svg><use href="#i-Warning"/></svg><span>No connection to Lantern. Trying again. What you see may be old.</span></div>
 
 <script>
 const $ = id => document.getElementById(id);
-let pin = localStorage.getItem("lantern-pin") || "";
-let last = { now: -1, next: -1 };
+let pin = "";
+try { pin = localStorage.getItem("lantern-pin") || ""; } catch (e) { /* private window */ }
 let state = null;
 
-function headers() { return { "X-Pin": pin }; }
+/* Asks Lantern; gives up after a while, so a phone that lost the Wi-Fi says so. */
+async function ask(path, options) {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), 2500);
+  try { return await fetch(path, { cache: "no-store", ...options, headers: { "X-Pin": pin }, signal: stop.signal }); }
+  finally { clearTimeout(timer); }
+}
+
+let asking = false;
+function askPin() {
+  if (asking) return;
+  asking = true;
+  $("pinWrong").hidden = !pin;
+  $("pinBox").style.display = "grid";
+  $("pin").value = "";
+  $("pin").focus();
+}
+function pinGiven() {
+  pin = $("pin").value.trim();
+  try { localStorage.setItem("lantern-pin", pin); } catch (e) { /* private window: asked again next time */ }
+  asking = false;
+  $("pinBox").style.display = "none";
+  for (const w in shown) shown[w] = null;
+  poll();
+}
+$("pinOk").onclick = pinGiven;
+$("pin").addEventListener("keydown", e => { if (e.key === "Enter") pinGiven(); });
+
+/* A slide picture. It is loaded beside the one shown and swapped when it is there; one that
+   did not come is asked for again. */
+const shown = { now: null, next: null };
+const loading = { now: null, next: null };
+function pic(which, id, text) {
+  const img = $(which + "Img"), empty = $(which + "Empty");
+  if (id === null || id === undefined) {
+    shown[which] = loading[which] = null;
+    img.style.display = "none"; empty.style.display = "grid"; empty.textContent = text;
+    return;
+  }
+  if (shown[which] === id || loading[which] === id) return;
+  loading[which] = id;
+  const fresh = new Image();
+  fresh.onload = () => {
+    if (loading[which] !== id) return;
+    loading[which] = null; shown[which] = id;
+    img.src = fresh.src; img.style.display = "block"; empty.style.display = "none";
+  };
+  fresh.onerror = () => { if (loading[which] === id) setTimeout(() => { if (loading[which] === id) loading[which] = null; }, 600); };
+  fresh.src = "/img/" + which + "?v=" + id + "&pin=" + encodeURIComponent(pin);
+}
 
 async function post(action, body) {
   if (navigator.vibrate) navigator.vibrate(15);
   try {
-    const r = await fetch("/api/" + action, { method: "POST", headers: headers(), body: body || "" });
+    const r = await ask("/api/" + action, { method: "POST", body: body || "" });
     if (r.status === 403) askPin();
-  } catch (e) { lost(true); }
-  setTimeout(poll, 60);
+    setTimeout(poll, 60);
+    return r.ok;
+  } catch (e) { lost(true); return false; }
 }
 
-function askPin() { $("pinBox").style.display = "grid"; $("pin").focus(); }
-$("pinOk").onclick = () => {
-  pin = $("pin").value.trim();
-  localStorage.setItem("lantern-pin", pin);
-  $("pinBox").style.display = "none";
-  last = { now: -1, next: -1 };
-  poll();
-};
-$("pin").addEventListener("keydown", e => { if (e.key === "Enter") $("pinOk").click(); });
-
-function lost(on) {
-  $("lost").style.display = on ? "block" : "none";
-  $("dot").className = "dot " + (on ? "bad" : "ok");
-}
-
-function pic(which, id) {
-  const img = $(which + "Img"), empty = $(which + "Empty");
-  if (id === null || id === undefined) { img.style.display = "none"; empty.style.display = "grid"; last[which] = -1; return; }
-  if (last[which] !== id) {
-    last[which] = id;
-    img.onload = () => { img.style.display = "block"; empty.style.display = "none"; };
-    img.src = "/img/" + which + "?v=" + id + "&pin=" + encodeURIComponent(pin);
-  }
-}
+function lost(on) { $("lost").style.display = on ? "flex" : "none"; }
 
 function render(s) {
   state = s;
   $("show").textContent = s.show || "";
   $("clock").textContent = s.clock;
   $("live").hidden = !s.live;
-  $("nowLabel").textContent = s.slide ? `Slide ${s.slide} of ${s.total}${s.build ? " · build " + s.build : ""}` : "Black";
-  $("nextLabel").textContent = s.next ? `Slide ${s.next}` : "End";
-  $("nowEmpty").textContent = s.slide ? "" : "Black";
+  $("nowLabel").innerHTML = "";
+  if (s.slide) {
+    const of = document.createElement("span");
+    of.className = "of"; of.textContent = " of " + s.total;
+    $("nowLabel").append("Slide " + s.slide, of, s.build ? " · build " + s.build : "");
+  } else $("nowLabel").textContent = "Black";
+  $("nextLabel").textContent = s.next ? "Slide " + s.next : "End";
   $("nextTitle").textContent = s.next_title || "";
   $("nextHow").textContent = s.next_how || "";
-  pic("now", s.slide ? s.pic_now : null);
-  pic("next", s.next ? s.pic_next : null);
+  pic("now", s.slide ? s.pic_now : null, s.slide ? "Loading" : "Black");
+  pic("next", s.next ? s.pic_next : null, s.next ? "Loading" : "End");
   $("nowFrame").classList.toggle("black", !!s.blackout);
   $("go").disabled = !s.can_go;
   $("goWhat").textContent = s.go_what;
-  const b = $("blackout");
-  b.classList.toggle("on", !!s.blackout);
-  b.textContent = s.blackout ? "Blackout on" : "Blackout";
+  $("back").disabled = !s.slide;
+  $("blackout").classList.toggle("on", !!s.blackout);
+  $("blackout").setAttribute("aria-pressed", !!s.blackout);
+  $("blackoutText").textContent = s.blackout ? "Blackout is on" : "Blackout";
   $("video").hidden = !s.video;
-  if (s.video) $("video").textContent = s.video_playing ? "Pause video" : "Play video";
+  $("videoText").textContent = s.video_playing ? "Pause video" : "Play video";
+  $("videoIcon").setAttribute("href", s.video_playing ? "#i-Pause" : "#i-Play");
   $("timer").textContent = s.timer;
   $("timer").style.color = s.timer_color;
-  $("timerBtn").textContent = s.timer_running ? "Pause" : "Start";
-  $("onstage").style.display = s.message ? "flex" : "none";
-  $("onstageText").textContent = s.message ? "On stage: " + s.message : "";
+  $("timerState").textContent = (s.stage && s.stage.timer_state) || "";
+  $("timerText").textContent = s.timer_running ? "Pause" : "Start";
+  $("timerIcon").setAttribute("href", s.timer_running ? "#i-Pause" : "#i-Play");
+  $("onstage").hidden = !s.message;
+  $("onstageText").textContent = s.message || "";
   const n = $("notes");
-  n.textContent = s.notes || "No notes on this slide";
+  const text = s.notes || "No notes on this slide";
+  if (n.textContent !== text) { n.textContent = text; n.scrollTop = 0; }
   n.classList.toggle("none", !s.notes);
 }
 
-let busy = false;
+let busy = false, misses = 0;
 async function poll() {
-  if (busy) return;
+  if (busy || asking) return;
   busy = true;
   try {
-    const r = await fetch("/api/state", { headers: headers(), cache: "no-store" });
-    if (r.status === 403) { askPin(); lost(false); }
-    else if (r.ok) { render(await r.json()); lost(false); }
-  } catch (e) { lost(true); }
+    const r = await ask("/api/state");
+    if (r.status === 403) askPin();
+    else if (r.ok) render(await r.json());
+    misses = 0; lost(false);
+  } catch (e) { misses += 1; lost(true); }
   busy = false;
 }
 
 $("go").onclick = () => post("go");
 $("back").onclick = () => post("back");
-$("blackout").onclick = () => post("blackout");
+$("blackout").onclick = () => post("blackout", state && state.blackout ? "0" : "1");
 $("video").onclick = () => post("video");
 $("timerBtn").onclick = () => post("timer");
 $("timerReset").onclick = () => post("timer-reset");
 $("clearMsg").onclick = () => post("clear-message");
-$("send").onclick = () => { const t = $("msg").value.trim(); if (t) { post("message", t); $("msg").value = ""; } };
+$("send").onclick = async () => {
+  const t = $("msg").value.trim();
+  /* What did not arrive stays in the field. */
+  if (t && await post("message", t) && $("msg").value.trim() === t) $("msg").value = "";
+};
 $("msg").addEventListener("keydown", e => { if (e.key === "Enter") $("send").click(); });
-$("reset").onclick = () => { if (confirm("Reset the show to black before the first slide?")) post("reset"); };
+const sure = on => { $("resetSure").hidden = !on; $("reset").hidden = on; };
+$("reset").onclick = () => sure(true);
+$("resetNo").onclick = () => sure(false);
+$("resetYes").onclick = () => { sure(false); post("reset"); };
 
 poll();
 setInterval(poll, 400);

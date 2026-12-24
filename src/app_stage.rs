@@ -131,9 +131,9 @@ impl App {
             (DANGER, "over time")
         } else if left <= f64::from(cfg.warn_minutes) * 60.0 {
             (
-                AMBER,
+                WARN,
                 if self.stage.timer.running() {
-                    "left"
+                    "nearly over"
                 } else {
                     "paused"
                 },
@@ -278,15 +278,17 @@ impl App {
         let minutes = self.show.stage.timer_minutes;
         Frame::new()
             .fill(PANEL)
-            .corner_radius(CornerRadius::same(8))
+            .corner_radius(CornerRadius::same(4))
             .inner_margin(Margin::symmetric(12, 8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("STAGE").small().strong().color(MUTED));
-                    ui.add_space(6.0);
-                    let right = 300.0;
-                    let field = (ui.available_width() - right - 150.0).max(120.0);
+                    heading(ui, "Stage");
+                    ui.add_space(4.0);
+                    let clear = self.stage.message.is_some();
+                    // Send, Clear, and the countdown with its two buttons.
+                    let right = 86.0 + 296.0 + if clear { 90.0 } else { 0.0 };
+                    let field = (ui.available_width() - right).max(80.0);
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut self.stage.draft)
                             .hint_text("Message to the stage…")
@@ -296,7 +298,7 @@ impl App {
                     if ui
                         .add_enabled(
                             !self.stage.draft.trim().is_empty(),
-                            egui::Button::new("Send"),
+                            button(Icon::Export, "Send"),
                         )
                         .on_hover_text("Shows on the stage display until cleared (Enter)")
                         .clicked()
@@ -307,14 +309,14 @@ impl App {
                             self.stage.draft.clear();
                         }
                     }
-                    if self.stage.message.is_some()
+                    if clear
                         && ui
-                            .button(RichText::new("Clear message").color(AMBER))
+                            .add(button(Icon::Close, "Clear").quiet())
                             .on_hover_text(
                                 self.stage
                                     .message
                                     .as_ref()
-                                    .map(|m| format!("On stage: \"{}\"", m.text))
+                                    .map(|m| format!("Takes \"{}\" off the stage", m.text))
                                     .unwrap_or_default(),
                             )
                             .clicked()
@@ -323,7 +325,7 @@ impl App {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
-                            .button("Reset")
+                            .add(icon_only(Icon::Refresh, "Reset the countdown").quiet())
                             .on_hover_text(format!("Back to {minutes}:00"))
                             .clicked()
                         {
@@ -331,7 +333,7 @@ impl App {
                         }
                         let running = self.stage.timer.running();
                         if ui
-                            .button(if running { "Pause" } else { "Start" })
+                            .add(countdown_button(running))
                             .on_hover_text("The countdown on the stage display")
                             .clicked()
                         {
@@ -342,14 +344,9 @@ impl App {
                             RichText::new(&s.timer)
                                 .monospace()
                                 .size(17.0)
-                                .strong()
-                                .color(if s.timer_color == TEXT {
-                                    TEXT
-                                } else {
-                                    s.timer_color
-                                }),
+                                .color(s.timer_color),
                         );
-                        ui.label(RichText::new("COUNTDOWN").small().strong().color(MUTED));
+                        ui.label(RichText::new("Countdown").small().color(MUTED));
                     });
                 });
             });
@@ -404,7 +401,7 @@ impl App {
                             .range(1..=600)
                             .suffix(" min"),
                     );
-                    ui.label(RichText::new("amber from").color(MUTED));
+                    ui.label(RichText::new("warns from").color(MUTED));
                     ui.add(
                         egui::DragValue::new(&mut c.warn_minutes)
                             .range(0..=120)
@@ -420,8 +417,21 @@ impl App {
                     );
                     ui.add_enabled_ui(c.ndi, |ui| {
                         ui.add(egui::TextEdit::singleline(&mut c.ndi_name).desired_width(150.0));
+                    });
+                });
+                ui.end_row();
+                ui.label("");
+                ui.horizontal(|ui| {
+                    ui.add_enabled_ui(c.ndi, |ui| {
                         for (h, label) in [(720, "720p"), (1080, "1080p")] {
-                            if ui.selectable_label(c.ndi_size().1 == h, label).clicked() {
+                            if ui
+                                .add(
+                                    button(Icon::Screen, label)
+                                        .selected(c.ndi_size().1 == h)
+                                        .small(),
+                                )
+                                .clicked()
+                            {
                                 c.ndi_height = h;
                             }
                         }
@@ -465,7 +475,7 @@ impl App {
                     let base = self.net.web_url().unwrap_or_else(|| {
                         format!("http://{}:{}", local_ip().unwrap_or_else(|| "localhost".into()), srv.port)
                     });
-                    ui.label(RichText::new(format!("{base}/stage")).monospace().strong());
+                    ui.label(RichText::new(format!("{base}/stage")).monospace());
                     let n = srv.stage_clients();
                     if n > 0 {
                         status(ui, &format!("{n} watching"), OK);
@@ -490,16 +500,15 @@ impl App {
                 RichText::new(&s.timer)
                     .monospace()
                     .size(17.0)
-                    .strong()
                     .color(s.timer_color),
             );
             ui.label(RichText::new(s.timer_state).small().color(MUTED));
             let running = self.stage.timer.running();
-            if ui.button(if running { "Pause" } else { "Start" }).clicked() {
+            if ui.add(countdown_button(running)).clicked() {
                 self.stage.timer.toggle();
             }
             if ui
-                .button("Reset")
+                .add(button(Icon::Refresh, "Reset").quiet())
                 .on_hover_text(format!("Back to {minutes}:00"))
                 .clicked()
             {
@@ -524,6 +533,14 @@ impl App {
             .small()
             .color(MUTED),
         );
+    }
+}
+
+fn countdown_button(running: bool) -> ui_buttons::IconButton {
+    if running {
+        button(Icon::Pause, "Pause")
+    } else {
+        button(Icon::Play, "Start")
     }
 }
 
@@ -553,14 +570,14 @@ pub(super) fn paint_stage(ui: &egui::Ui, rect: Rect, s: &StageScene) {
     // Top: time, slide, countdown (and timecode when it is on).
     let top_h = 150.0 * k;
     let mut cells: Vec<(&str, String, Color32, String)> = vec![
-        ("TIME", s.clock.clone(), TEXT, String::new()),
-        ("SLIDE", s.slide.clone(), CURRENT, s.on_slide.clone()),
+        ("Time", s.clock.clone(), TEXT, String::new()),
+        ("Slide", s.slide.clone(), CURRENT, s.on_slide.clone()),
     ];
     if let Some(tc) = &s.timecode {
-        cells.push(("TIMECODE", tc.clone(), TC, String::new()));
+        cells.push(("Timecode", tc.clone(), TC, String::new()));
     }
     cells.push((
-        "COUNTDOWN",
+        "Countdown",
         s.timer.clone(),
         s.timer_color,
         s.timer_state.to_string(),
@@ -572,7 +589,7 @@ pub(super) fn paint_stage(ui: &egui::Ui, rect: Rect, s: &StageScene) {
             pos2(inner.left() + i as f32 * (cw + gap), inner.top()),
             Vec2::new(cw, top_h),
         );
-        p.rect_filled(r, 12.0 * k, CLOCK_BG);
+        p.rect_filled(r, 6.0 * k, CLOCK_BG);
         p.text(
             r.left_top() + Vec2::new(20.0 * k, 16.0 * k),
             egui::Align2::LEFT_TOP,
@@ -603,15 +620,15 @@ pub(super) fn paint_stage(ui: &egui::Ui, rect: Rect, s: &StageScene) {
     // A message from the operator: across, big, flashing at first.
     if let Some((text, pulse)) = &s.message {
         let font = prop(60.0);
-        let g = p.layout(text.clone(), font, Color32::BLACK, inner.width() - 60.0 * k);
+        let g = p.layout(text.clone(), font, ON_AMBER, inner.width() - 60.0 * k);
         let h = (g.size().y + 44.0 * k).min(320.0 * k);
         let r = Rect::from_min_size(pos2(inner.left(), y), Vec2::new(inner.width(), h));
         let fill = AMBER.lerp_to_gamma(Color32::WHITE, pulse * 0.6);
-        p.rect_filled(r, 14.0 * k, fill);
+        p.rect_filled(r, 6.0 * k, fill);
         p.with_clip_rect(r.intersect(rect)).galley(
             pos2(r.left() + 30.0 * k, r.top() + 22.0 * k),
             g,
-            Color32::BLACK,
+            ON_AMBER,
         );
         y += h + gap;
     }
@@ -648,7 +665,7 @@ pub(super) fn paint_stage(ui: &egui::Ui, rect: Rect, s: &StageScene) {
     p.text(
         pos2(now.left(), y),
         egui::Align2::LEFT_TOP,
-        "NOW",
+        "Now",
         prop(24.0),
         CURRENT,
     );
@@ -672,7 +689,7 @@ pub(super) fn paint_stage(ui: &egui::Ui, rect: Rect, s: &StageScene) {
         p.text(
             now.center(),
             egui::Align2::CENTER_CENTER,
-            "BLACKOUT",
+            "Blackout",
             prop(56.0),
             DANGER,
         );
@@ -681,7 +698,7 @@ pub(super) fn paint_stage(ui: &egui::Ui, rect: Rect, s: &StageScene) {
         let x = now.right() + gap;
         let size = fit(next_w);
         let next = Rect::from_min_size(pos2(x, y + label_h), size);
-        p.text(pos2(x, y), egui::Align2::LEFT_TOP, "NEXT", prop(24.0), NEXT);
+        p.text(pos2(x, y), egui::Align2::LEFT_TOP, "Next", prop(24.0), NEXT);
         p.text(
             pos2(x + 80.0 * k, y + 2.0 * k),
             egui::Align2::LEFT_TOP,
@@ -716,11 +733,11 @@ pub(super) fn paint_stage(ui: &egui::Ui, rect: Rect, s: &StageScene) {
     if s.show_notes {
         let r = Rect::from_min_max(pos2(inner.left(), y), inner.max);
         if r.height() > 40.0 * k {
-            p.rect_filled(r, 12.0 * k, Color32::from_rgb(16, 18, 22));
+            p.rect_filled(r, 6.0 * k, Color32::from_rgb(16, 18, 22));
             p.text(
                 r.left_top() + Vec2::new(22.0 * k, 16.0 * k),
                 egui::Align2::LEFT_TOP,
-                "NOTES",
+                "Notes",
                 prop(20.0),
                 MUTED,
             );
@@ -734,7 +751,7 @@ pub(super) fn paint_stage(ui: &egui::Ui, rect: Rect, s: &StageScene) {
                     egui::Align2::LEFT_TOP,
                     "No notes on this slide",
                     prop(30.0),
-                    Color32::from_gray(90),
+                    MUTED,
                 );
             } else {
                 let mut size = s.notes_size;

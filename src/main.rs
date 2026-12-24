@@ -27,6 +27,7 @@ mod terminal;
 mod testpattern;
 mod theme;
 mod timecode;
+mod ui_buttons;
 mod ui_kit;
 mod web;
 

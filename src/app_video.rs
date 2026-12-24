@@ -76,48 +76,6 @@ pub(super) fn mode(info: &VideoInfo, cfg: Option<&show::VideoCfg>) -> Mode {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Icon {
-    Play,
-    Pause,
-    Restart,
-}
-
-/// Transport symbols, drawn (the fonts have no such glyphs).
-fn icon(ui: &egui::Ui, which: Icon, c: egui::Pos2, color: Color32) {
-    let p = ui.painter();
-    let tri = |x: f32, w: f32, h: f32, right: bool| {
-        let pts = if right {
-            vec![pos2(x, c.y - h), pos2(x + w, c.y), pos2(x, c.y + h)]
-        } else {
-            vec![pos2(x + w, c.y - h), pos2(x, c.y), pos2(x + w, c.y + h)]
-        };
-        egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE)
-    };
-    match which {
-        Icon::Play => {
-            p.add(tri(c.x - 5.0, 11.0, 6.5, true));
-        }
-        Icon::Pause => {
-            for dx in [-4.5, 1.5] {
-                p.rect_filled(
-                    Rect::from_min_size(pos2(c.x + dx, c.y - 6.5), Vec2::new(3.5, 13.0)),
-                    1.0,
-                    color,
-                );
-            }
-        }
-        Icon::Restart => {
-            p.rect_filled(
-                Rect::from_min_size(pos2(c.x - 7.0, c.y - 6.0), Vec2::new(2.5, 12.0)),
-                0.5,
-                color,
-            );
-            p.add(tri(c.x - 4.0, 10.0, 6.0, false));
-        }
-    }
-}
-
 /// Copy the videos out of the presentation and check them with FFmpeg
 /// (in the loading thread). Keyed by slide (visible slides only).
 pub(super) fn prepare_clips(
@@ -401,7 +359,7 @@ impl App {
             ui.add_space(8.0);
             Frame::new()
                 .fill(PANEL)
-                .corner_radius(CornerRadius::same(8))
+                .corner_radius(CornerRadius::same(4))
                 .inner_margin(Margin::symmetric(10, 8))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -411,7 +369,7 @@ impl App {
                         ui.label(
                             RichText::new("No video or sound on this slide")
                                 .small()
-                                .color(Color32::from_gray(90)),
+                                .color(MUTED),
                         );
                     });
                 });
@@ -440,89 +398,68 @@ impl App {
         ui.add_space(8.0);
         Frame::new()
             .fill(PANEL)
-            .corner_radius(CornerRadius::same(8))
+            .corner_radius(CornerRadius::same(4))
             .inner_margin(Margin::symmetric(10, 8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let row = Vec2::new(ui.available_width(), 30.0);
                 ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
                     let h = 30.0;
-                    let small = |text: &str, tip: &str, ui: &mut egui::Ui| {
-                        ui.add(
-                            egui::Button::new(RichText::new(text).size(14.0))
-                                .min_size(Vec2::new(44.0, h))
-                                .corner_radius(6),
-                        )
-                        .on_hover_text(tip)
-                        .clicked()
+                    let small = |icon, text: &str, tip: &str, ui: &mut egui::Ui| {
+                        ui.add(button(icon, text).quiet())
+                            .on_hover_text(tip)
+                            .clicked()
                     };
+                    if error.is_some() {
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                        ui_kit::status_mark(ui.painter(), r, Status::Warn);
+                    }
                     ui.label(
                         RichText::new(match (audio_only, error.is_some()) {
-                            (true, false) => "AUDIO",
-                            (false, false) => "VIDEO",
-                            (true, true) => "AUDIO – CAN'T PLAY",
-                            (false, true) => "VIDEO – CAN'T PLAY",
+                            (true, false) => "Audio",
+                            (false, false) => "Video",
+                            (true, true) => "Audio can't play",
+                            (false, true) => "Video can't play",
                         })
-                        .small()
-                        .strong()
                         .color(if error.is_some() {
-                            AMBER
+                            WARN
                         } else if playing {
-                            CURRENT
+                            CURRENT_TEXT
                         } else {
                             MUTED
                         }),
                     )
                     .on_hover_text(error.clone().unwrap_or_default());
-                    let r = ui
-                        .add(
-                            egui::Button::new("")
-                                .min_size(Vec2::new(44.0, h))
-                                .corner_radius(6),
-                        )
-                        .on_hover_text("Back to the start");
-                    r.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::Role::Button, true, "Back to the start")
-                    });
-                    icon(ui, Icon::Restart, r.rect.center(), TEXT);
-                    if r.clicked() {
+                    if ui
+                        .add(icon_only(Icon::Previous, "Back to the start").quiet())
+                        .clicked()
+                    {
                         cmd = Some(osc::VideoCmd::Restart);
                     }
-                    if small("\u{2212}10", "10 seconds back", ui) {
+                    if small(Icon::Left, "\u{2212}10", "10 seconds back", ui) {
                         cmd = Some(osc::VideoCmd::Skip(-10.0));
                     }
-                    let (label, tip, fill) = if playing {
-                        ("Pause", "Pause (the picture stays) – K", None)
+                    let (label, tip, start) = if playing {
+                        ("Pause", "Pause (the picture stays) – K", false)
                     } else if armed {
-                        ("Play", "Start (like GO) – K", Some(GO))
+                        ("Play", "Start (like GO) – K", true)
                     } else if ended {
-                        ("Again", "Play again from the start – K", None)
+                        ("Again", "Play again from the start – K", false)
                     } else if paused {
-                        ("Resume", "Play on from here – K", Some(GO))
+                        ("Resume", "Play on from here – K", true)
                     } else {
-                        ("Play", "Play – K", Some(GO))
+                        ("Play", "Play – K", true)
                     };
-                    let ink = if fill.is_some() { Color32::WHITE } else { TEXT };
-                    // Room on the left for the drawn symbol.
-                    let mut b = egui::Button::new(
-                        RichText::new(format!("     {label}"))
-                            .size(14.0)
-                            .strong()
-                            .color(ink),
-                    )
-                    .min_size(Vec2::new(116.0, h))
-                    .corner_radius(6);
-                    if let Some(f) = fill {
-                        b = b.fill(f);
+                    let icon = if playing { Icon::Pause } else { Icon::Play };
+                    let mut b = button(icon, label).min_width(112.0);
+                    if start {
+                        b = b.color(NEXT);
                     }
                     let r = ui.add(b).on_hover_text(tip);
-                    let text_w = 7.5 * label.len() as f32 + 14.0;
-                    let c = pos2(r.rect.center().x - text_w / 2.0 - 2.0, r.rect.center().y);
-                    icon(ui, if playing { Icon::Pause } else { Icon::Play }, c, ink);
                     if r.clicked() {
                         cmd = Some(osc::VideoCmd::Toggle);
                     }
-                    if small("+10", "10 seconds on", ui) {
+                    if small(Icon::Right, "+10", "10 seconds on", ui) {
                         cmd = Some(osc::VideoCmd::Skip(10.0));
                     }
 
@@ -541,7 +478,7 @@ impl App {
                         ui.allocate_exact_size(Vec2::new(w, h), Sense::click_and_drag());
                     let track = Rect::from_center_size(r.center(), Vec2::new(r.width(), 6.0));
                     let p = ui.painter();
-                    p.rect_filled(track, 3.0, LINE);
+                    p.rect_filled(track, 2.0, HOVER);
                     let frac = if duration > 0.0 {
                         (shown / duration).clamp(0.0, 1.0) as f32
                     } else {
@@ -551,7 +488,7 @@ impl App {
                         track.min,
                         pos2(track.left() + track.width() * frac, track.bottom()),
                     );
-                    p.rect_filled(done, 3.0, if playing { CURRENT } else { MUTED });
+                    p.rect_filled(done, 2.0, if playing { CURRENT } else { MUTED });
                     let knob = pos2(done.right(), track.center().y);
                     let hot = resp.hovered() || resp.dragged();
                     p.circle_filled(knob, if hot { 8.0 } else { 6.0 }, TEXT);
@@ -585,8 +522,8 @@ impl App {
                                 pos2(hp.x, track.top() - 8.0),
                                 egui::Align2::CENTER_BOTTOM,
                                 media::fmt_time(at(hp.x)),
-                                egui::FontId::monospace(11.0),
-                                MUTED,
+                                egui::FontId::monospace(12.0),
+                                TEXT,
                             );
                         }
                     }
@@ -676,7 +613,11 @@ impl App {
                     let chans = caps.map_or(2, |c| c.channels).max(a.first_channel + 1);
                     ui.label(RichText::new("Channels").color(MUTED));
                     ui.horizontal(|ui| {
-                        segmented(ui, &mut a.mono, &[(false, "Stereo"), (true, "Mono")]);
+                        segmented(
+                            ui,
+                            &mut a.mono,
+                            &[(false, Icon::Music, "Stereo"), (true, Icon::Sound, "Mono")],
+                        );
                         let step = if a.mono { 1 } else { 2 };
                         let label = |f: u16| {
                             if a.mono {
@@ -770,14 +711,14 @@ impl App {
         });
         ui.horizontal(|ui| {
             if ui
-                .button("Test tone")
+                .add(button(Icon::Sound, "Test tone"))
                 .on_hover_text("Two seconds of pink noise on the chosen channels")
                 .clicked()
             {
                 self.audio.test_tone();
             }
             if ui
-                .button("Open again")
+                .add(button(Icon::Refresh, "Open again").quiet())
                 .on_hover_text("After plugging a device in")
                 .clicked()
             {
@@ -833,9 +774,9 @@ impl App {
             ui,
             &mut v.start,
             &[
-                (VideoStart::FromFile, "As in file"),
-                (VideoStart::Auto, "Automatic"),
-                (VideoStart::Go, "With GO"),
+                (VideoStart::FromFile, Icon::File, "As in file"),
+                (VideoStart::Auto, Icon::Play, "Automatic"),
+                (VideoStart::Go, Icon::Next, "With GO"),
             ],
         );
         if v.start == VideoStart::FromFile {
@@ -855,10 +796,10 @@ impl App {
             ui,
             &mut v.end,
             &[
-                (VideoEnd::FromFile, "As in file"),
-                (VideoEnd::Hold, "Hold"),
-                (VideoEnd::Loop, "Loop"),
-                (VideoEnd::Next, "Next slide"),
+                (VideoEnd::FromFile, Icon::File, "As in file"),
+                (VideoEnd::Hold, Icon::Pause, "Hold"),
+                (VideoEnd::Loop, Icon::Refresh, "Loop"),
+                (VideoEnd::Next, Icon::Next, "Next slide"),
             ],
         );
         if v.end == VideoEnd::FromFile {
@@ -888,7 +829,7 @@ impl App {
             }
             if v.volume.is_some()
                 && ui
-                    .small_button("As in file")
+                    .add(button(Icon::File, "As in file").quiet().small())
                     .on_hover_text(format!("{:.0} %", info.volume * 100.0))
                     .clicked()
             {
@@ -909,14 +850,14 @@ pub(super) fn meter(ui: &mut egui::Ui, level: [f32; 2], size: Vec2) -> egui::Res
             pos2(r.left(), r.top() + k as f32 * (bar_h + gap)),
             Vec2::new(r.width(), bar_h),
         );
-        p.rect_filled(row, 2.0, CARD);
+        p.rect_filled(row, 1.0, CARD);
         // dBFS from -60 to 0 across the bar.
         let db = 20.0 * l.max(1e-6).log10();
         let x = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
         let color = if db > -3.0 {
             DANGER
         } else if db > -12.0 {
-            AMBER
+            WARN
         } else {
             OK
         };

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#060709">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -11,10 +11,13 @@
   /* The stage display of Lantern, for an iPad or any screen with a browser. Sizes follow the
      smaller side of the screen, like the stage display follows its height. */
   :root {
-    --bg: #060709; --cell: #0a0b0e; --notes: #101216; --text: #eceef1; --muted: #a6acb6;
-    --now: #3b82f6; --next: #22c55e; --tc: #60a5fa; --amber: #ffc45c; --red: #f0524f;
+    --bg: #060709; --panel: #15181c; --card: #1c1f25; --cell: #0a0b0e; --notes: #101216; --tc: #60a5fa; --btn: #262b33; --line: #2d323a;
+    --text: #eceef1; --muted: #a6acb6; --ink: #0c0e10;
+    --brand: #ffc45c; --on-brand: #1e1404;
+    --now: #4c8df6; --next: #22c55e; --go: #16a34a; --red: #f0524f; --live: #be2626;
     --k: min(1vh, 0.5625vw);
   }
+  [hidden] { display: none !important; }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); overflow: hidden;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
@@ -23,10 +26,10 @@
   .top { display: flex; gap: calc(1.9 * var(--k)); flex: none; }
   .cell { flex: 1; min-width: 0; background: var(--cell); border-radius: calc(.6 * var(--k));
     height: calc(13.9 * var(--k)); padding: calc(1.5 * var(--k)) calc(1.9 * var(--k)); display: flex; flex-direction: column; }
-  .cap { display: flex; justify-content: space-between; color: var(--muted); font-size: calc(1.9 * var(--k)); }
+  .cap { display: flex; justify-content: space-between; color: var(--muted); font-size: max(12px, calc(2.1 * var(--k))); }
   .val { flex: 1; display: grid; place-items: center; font: 700 calc(7.4 * var(--k)) ui-monospace, Menlo, monospace;
     white-space: nowrap; overflow: hidden; }
-  .msg { flex: none; background: var(--amber); color: #000; border-radius: calc(.6 * var(--k));
+  .msg { flex: none; background: var(--brand); color: var(--on-brand); border-radius: calc(.4 * var(--k));
     padding: calc(2 * var(--k)) calc(2.8 * var(--k)); font-size: calc(5.6 * var(--k)); font-weight: 600;
     max-height: calc(30 * var(--k)); overflow: hidden; display: none; }
   .msg.flash { animation: flash .83s ease-in-out infinite; }
@@ -34,7 +37,7 @@
   @media (prefers-reduced-motion: reduce) { .msg.flash { animation: none; } }
   .pics { flex: 1 1 56%; min-height: 0; display: flex; gap: calc(1.9 * var(--k)); justify-content: center; }
   .pics .col { display: flex; flex-direction: column; min-width: 0; flex: none; }
-  .label { font-size: calc(2.2 * var(--k)); font-weight: 600; height: calc(3.2 * var(--k)); display: flex; gap: calc(1.5 * var(--k)); }
+  .label { font-size: max(12px, calc(2.4 * var(--k))); font-weight: 600; height: calc(3.2 * var(--k)); display: flex; gap: calc(1.5 * var(--k)); }
   .now .label { color: var(--now); } .next .label { color: var(--next); }
   .label span { color: var(--muted); font-weight: 400; }
   .frame { position: relative; background: #000; border-radius: calc(.4 * var(--k)); }
@@ -43,83 +46,142 @@
   .frame img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: none; }
   .frame .empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: calc(3.7 * var(--k)); }
   .frame.black { outline-color: var(--red); }
-  .frame.black::after { content: "BLACKOUT"; position: absolute; inset: 0; display: grid; place-items: center;
+  .frame.black::after { content: "Blackout"; position: absolute; inset: 0; display: grid; place-items: center;
     background: #000; color: var(--red); font-size: calc(5.2 * var(--k)); }
   .title { font-size: calc(2.8 * var(--k)); margin-top: calc(1.1 * var(--k)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .notes { flex: 1 1 44%; min-height: 0; background: var(--notes); border-radius: calc(.6 * var(--k));
     padding: calc(1.5 * var(--k)) calc(2 * var(--k)); display: flex; flex-direction: column; overflow: hidden; }
   .notes .cap { flex: none; margin-bottom: calc(1 * var(--k)); }
   .notes .text { flex: 1; min-height: 0; overflow: hidden; white-space: pre-wrap; line-height: 1.25; }
-  .notes .text.none { color: #5a5a5a; }
-  .lost { position: fixed; left: 2vw; right: 2vw; bottom: 2vh; background: var(--red); color: #fff; border-radius: 6px;
-    padding: 10px 14px; display: none; font-weight: 600; font-size: 16px; }
-  .overlay { position: fixed; inset: 0; background: rgba(6,7,9,.96); display: none; place-items: center; cursor: auto; }
-  .overlay .box { background: #14161b; border-radius: 6px; padding: 22px; width: min(340px, 90vw); text-align: center; }
-  .overlay input { font: 600 26px ui-monospace, Menlo, monospace; text-align: center; width: 100%; margin: 14px 0;
-    padding: 10px; border-radius: 6px; border: 1px solid #2c303a; background: var(--bg); color: var(--text); letter-spacing: .3em; }
-  .overlay button { width: 100%; font: 700 16px sans-serif; background: var(--amber); color: #000; border: 0;
-    border-radius: 6px; min-height: 48px; }
+  .notes .text.none { color: var(--muted); }
+  /* The buttons of the suite: a block with a symbol on the left, the word beside it. */
+  button { --h: 48px; --own: var(--brand); --mark: var(--on-brand); --block: var(--own);
+    font: inherit; font-size: 16px; color: var(--text); background: var(--btn); border: 0; border-radius: 4px; height: var(--h);
+    padding: 0; display: flex; align-items: center; overflow: hidden; text-align: left; cursor: pointer; touch-action: manipulation; }
+  button svg { flex: none; width: var(--h); height: var(--h); background: var(--block); color: var(--mark); }
+  button span { flex: 1; min-width: 0; padding: 0 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  button:active { filter: brightness(.82); }
+  button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+  button:disabled { background: var(--card); color: var(--muted); --block: var(--btn); --mark: var(--muted); cursor: default; }
+  button.quiet { --block: #564d3c; --mark: var(--own); }
+  button.danger { --own: var(--live); --mark: #fff; }
+  button.primary, button.on { background: var(--own); color: var(--mark); --block: #2e281b; }
+  button.primary svg, button.on svg { color: var(--own); }
+  button.danger.on { --block: #251113; } button.danger.on svg { color: #fff; }
+  symbol { overflow: visible; }
+  svg { fill: none; stroke: currentColor; stroke-width: .21; stroke-linecap: round; stroke-linejoin: round; }
+  .f { fill: currentColor; stroke-width: .06; }
+  .overlay { position: fixed; inset: 0; background: rgba(10,11,14,.96); display: none; place-items: center; z-index: 9; cursor: auto; }
+  .overlay .box { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 20px; width: min(340px, 90vw); }
+  .overlay p { margin: 8px 0 0; color: var(--muted); font-size: 15px; }
+  .overlay .wrong { color: var(--red); }
+  .overlay input { font: 600 26px ui-monospace, Menlo, monospace; text-align: center; width: 100%; margin: 16px 0;
+    padding: 10px; border-radius: 4px; border: 1px solid #6b7280; background: var(--bg); color: var(--text); letter-spacing: .3em; }
+  .overlay button { width: 100%; }
+  .brand { color: var(--brand); font-weight: 700; font-size: 18px; }
+  .lost { position: fixed; left: 12px; right: 12px; top: max(10px, env(safe-area-inset-top)); background: var(--live);
+    color: #fff; border-radius: 4px; display: none; align-items: center; font-weight: 600; font-size: 15px; z-index: 10; }
+  .lost svg { flex: none; width: 44px; height: 44px; } .lost span { padding: 10px 14px 10px 0; }
+  .lost { top: auto; bottom: max(10px, env(safe-area-inset-bottom)); }
   .hint { position: fixed; right: 2vw; top: 1vh; color: var(--muted); font-size: 13px; opacity: 0; transition: opacity .4s; }
   body:hover .hint { opacity: .7; }
 </style>
 </head>
 <body>
+<!-- The same shapes as ui_buttons.rs (a test compares them). -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-Unlock" viewBox="-2.17 -2.17 4.34 4.34"><path d="M-0.7 -0.1 0.7 -0.1 0.7 0.9 -0.7 0.9 -0.7 -0.1"/><path d="M-0.42 -0.1 -0.42 -0.6 -0.2 -0.92 0.2 -0.92 0.42 -0.6"/></symbol>
+  <symbol id="i-Warning" viewBox="-2.17 -2.17 4.34 4.34"><path d="M0 -0.9 0.95 0.8 -0.95 0.8 0 -0.9"/><path d="M0 -0.25 0 0.3"/><circle cx="0" cy="0.55" r="0.11" class="f"/></symbol>
+</svg>
 <div class="top" id="top"></div>
 <div class="msg" id="msg"></div>
 <div class="pics" id="pics">
   <div class="col now">
-    <div class="label">NOW</div>
+    <div class="label">Now</div>
     <div class="frame" id="nowFrame"><img id="nowImg" alt=""><div class="empty" id="nowEmpty"></div></div>
   </div>
   <div class="col next" id="nextCol">
-    <div class="label">NEXT <span id="nextLabel"></span></div>
+    <div class="label">Next <span id="nextLabel"></span></div>
     <div class="frame" id="nextFrame"><img id="nextImg" alt=""><div class="empty" id="nextEmpty"></div></div>
     <div class="title" id="nextTitle"></div>
   </div>
 </div>
-<div class="notes" id="notesBox"><div class="cap">NOTES</div><div class="text" id="notes"></div></div>
+<div class="notes" id="notesBox"><div class="cap">Notes</div><div class="text" id="notes"></div></div>
 <div class="hint">Tap to go full screen</div>
 
 <div class="overlay" id="pinBox">
   <div class="box">
-    <div style="color:var(--amber);font-weight:700;font-size:18px">Lantern Stage</div>
-    <div style="color:var(--muted);margin-top:6px;font-size:14px">Enter the PIN shown in Lantern under Settings › Network.</div>
-    <input id="pin" inputmode="numeric" autocomplete="off" maxlength="12">
-    <button id="pinOk">Connect</button>
+    <div class="brand">Lantern Stage</div>
+    <p>Enter the PIN shown in Lantern under Settings › Network.</p>
+    <p class="wrong" id="pinWrong" hidden>That PIN was not right.</p>
+    <input id="pin" inputmode="text" autocomplete="off" autocapitalize="off" maxlength="12" aria-label="PIN">
+    <button class="primary" id="pinOk"><svg><use href="#i-Unlock"/></svg><span>Connect</span></button>
   </div>
 </div>
-<div class="lost" id="lost">Connection to Lantern lost – trying again…</div>
+<div class="lost" id="lost" role="alert"><svg><use href="#i-Warning"/></svg><span>No connection to Lantern. Trying again. What you see may be old.</span></div>
 
 <script>
 const $ = id => document.getElementById(id);
-let pin = localStorage.getItem("lantern-pin") || "";
-let last = { now: -1, next: -1 };
+let pin = "";
+try { pin = localStorage.getItem("lantern-pin") || ""; } catch (e) { /* private window */ }
 
-function askPin() { $("pinBox").style.display = "grid"; $("pin").focus(); }
-$("pinOk").onclick = () => {
+/* Asks Lantern; gives up after a while, so a phone that lost the Wi-Fi says so. */
+async function ask(path, options) {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), 2500);
+  try { return await fetch(path, { cache: "no-store", ...options, headers: { "X-Pin": pin }, signal: stop.signal }); }
+  finally { clearTimeout(timer); }
+}
+
+let asking = false;
+function askPin() {
+  if (asking) return;
+  asking = true;
+  $("pinWrong").hidden = !pin;
+  $("pinBox").style.display = "grid";
+  $("pin").value = "";
+  $("pin").focus();
+}
+function pinGiven() {
   pin = $("pin").value.trim();
-  localStorage.setItem("lantern-pin", pin);
+  try { localStorage.setItem("lantern-pin", pin); } catch (e) { /* private window: asked again next time */ }
+  asking = false;
   $("pinBox").style.display = "none";
-  last = { now: -1, next: -1 };
+  for (const w in shown) shown[w] = null;
   poll();
-};
-$("pin").addEventListener("keydown", e => { if (e.key === "Enter") $("pinOk").click(); });
+}
+$("pinOk").onclick = pinGiven;
+$("pin").addEventListener("keydown", e => { if (e.key === "Enter") pinGiven(); });
+
+/* A slide picture. It is loaded beside the one shown and swapped when it is there; one that
+   did not come is asked for again. */
+const shown = { now: null, next: null };
+const loading = { now: null, next: null };
+function pic(which, id, text) {
+  const img = $(which + "Img"), empty = $(which + "Empty");
+  if (id === null || id === undefined) {
+    shown[which] = loading[which] = null;
+    img.style.display = "none"; empty.style.display = "grid"; empty.textContent = text;
+    return;
+  }
+  if (shown[which] === id || loading[which] === id) return;
+  loading[which] = id;
+  const fresh = new Image();
+  fresh.onload = () => {
+    if (loading[which] !== id) return;
+    loading[which] = null; shown[which] = id;
+    img.src = fresh.src; img.style.display = "block"; empty.style.display = "none";
+  };
+  fresh.onerror = () => { if (loading[which] === id) setTimeout(() => { if (loading[which] === id) loading[which] = null; }, 600); };
+  fresh.src = "/img/" + which + "?v=" + id + "&pin=" + encodeURIComponent(pin);
+}
+
+function lost(on) { $("lost").style.display = on ? "flex" : "none"; }
 document.body.addEventListener("click", e => {
   if (e.target.closest(".overlay")) return;
   const d = document.documentElement;
   if (!document.fullscreenElement && d.requestFullscreen) d.requestFullscreen().catch(() => {});
 });
-
-function pic(which, id, empty) {
-  const img = $(which + "Img"), e = $(which + "Empty");
-  e.textContent = empty;
-  if (id === null || id === undefined) { img.style.display = "none"; e.style.display = "grid"; last[which] = -1; return; }
-  if (last[which] !== id) {
-    last[which] = id;
-    img.onload = () => { img.style.display = "block"; e.style.display = "none"; };
-    img.src = "/img/" + which + "?v=" + id + "&pin=" + encodeURIComponent(pin);
-  }
-}
 
 function cell(cap, sub, val, color) {
   const c = document.createElement("div");
@@ -137,9 +199,9 @@ function cell(cap, sub, val, color) {
 
 function render(s) {
   const st = s.stage || {};
-  const cells = [cell("TIME", "", s.clock, "var(--text)"), cell("SLIDE", st.on_slide, st.slide, "var(--now)")];
-  if (st.timecode) cells.push(cell("TIMECODE", "", st.timecode, "var(--tc)"));
-  cells.push(cell("COUNTDOWN", st.timer_state, s.timer, s.timer_color));
+  const cells = [cell("Time", "", s.clock, "var(--text)"), cell("Slide", st.on_slide, st.slide, "var(--now)")];
+  if (st.timecode) cells.push(cell("Timecode", "", st.timecode, "var(--tc)"));
+  cells.push(cell("Countdown", st.timer_state, s.timer, s.timer_color));
   $("top").replaceChildren(...cells);
   const m = $("msg");
   m.style.display = s.message ? "block" : "none";
@@ -187,15 +249,16 @@ function fitNotes(size) {
   }
 }
 
-let busy = false;
+let busy = false, misses = 0;
 async function poll() {
-  if (busy) return;
+  if (busy || asking) return;
   busy = true;
   try {
-    const r = await fetch("/api/state?view=stage", { headers: { "X-Pin": pin }, cache: "no-store" });
+    const r = await ask("/api/state?view=stage");
     if (r.status === 403) askPin();
-    else if (r.ok) { render(await r.json()); $("lost").style.display = "none"; }
-  } catch (e) { $("lost").style.display = "block"; }
+    else if (r.ok) render(await r.json());
+    misses = 0; lost(false);
+  } catch (e) { misses += 1; lost(true); }
   busy = false;
 }
 poll();
