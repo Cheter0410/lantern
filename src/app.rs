@@ -13,11 +13,15 @@ use egui::{
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 pub(crate) use crate::theme::*;
+use displays::Disp;
+use onair::Full;
+#[cfg(test)]
+pub(crate) use tests::pdf as test_pdf;
 
 /// App settings kept between starts.
 #[derive(serde::Serialize, serde::Deserialize, Default)]
@@ -75,24 +79,41 @@ impl Settings {
     }
 }
 
+/// Changes are written this long after they began.
+const SAVE_AFTER: Duration = Duration::from_millis(400);
+
+/// A port that was taken is tried again this often (the other program may be gone).
+const RETRY: Duration = Duration::from_secs(5);
+
+fn file_name(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+/// Rename a damaged file: `talk.lantern` -> `talk.damaged.lantern` (or `talk.damaged 2.lantern`).
+fn put_aside(f: &Path) -> std::io::Result<PathBuf> {
+    let stem = f
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let mut to = f.with_file_name(format!("{stem}.damaged.lantern"));
+    let mut n = 2;
+    while to.exists() {
+        to = f.with_file_name(format!("{stem}.damaged {n}.lantern"));
+        n += 1;
+    }
+    std::fs::rename(f, &to)?;
+    Ok(to)
+}
+
 /// The show file belonging to a presentation: `talk.pptx` -> `talk.lantern`.
 pub fn show_file_for(p: &Path) -> PathBuf {
     p.with_extension("lantern")
 }
 
-#[derive(Clone)]
-struct Disp {
-    name: String,
-    pos: [f32; 2],
-    size: [f32; 2],
-    px: [u32; 2],
-    here: bool,
-    /// Highest refresh rate at its resolution (Hz), if known.
-    hz: Option<u32>,
-}
-
 type Clips = Vec<(usize, Result<media::Clip, String>)>;
-type Loaded = Result<(PathBuf, Option<pptx::Info>, Vec<u8>, Clips), String>;
+type Loaded = Result<(PathBuf, Option<pptx::Info>, Deck, Clips), String>;
 
 struct Loading {
     rx: Receiver<Loaded>,
@@ -100,16 +121,19 @@ struct Loading {
     started: Instant,
 }
 
-struct Full {
-    image: Image,
-    tex: TextureHandle,
-}
-
 pub struct App {
     settings: Settings,
     show: Show,
     show_file: Option<PathBuf>,
+    /// The show as it was last handed over to be written.
     saved: Option<Show>,
+    saver: crate::saver::Saver,
+    /// A change not written yet: since when.
+    unsaved: Option<Instant>,
+    /// Writing failed: try again from then on.
+    save_again: Option<Instant>,
+    /// Something about the show file the operator has to know (stays until dismissed).
+    file_warning: Option<String>,
     slides: Vec<SlideInfo>,
     deck: Option<Deck>,
     loading: Option<Loading>,
@@ -117,9 +141,13 @@ pub struct App {
     mtime: Option<SystemTime>,
     changed_on_disk: bool,
     last_mtime_check: Instant,
+    /// The file's date, asked for on another thread (network drives can take long).
+    mtime_rx: Option<Receiver<Option<SystemTime>>>,
     /// Pictures by page of the PDF (a slide has a page per build step).
     thumbs: HashMap<usize, TextureHandle>,
     fulls: HashMap<usize, Full>,
+    next_pic: u64,
+    on_air: onair::OnAir,
     full_size: (u32, u32),
     /// First page of each slide in the PDF.
     first_page: Vec<usize>,
@@ -128,12 +156,15 @@ pub struct App {
     tc: timecode::Input,
     osc: Option<osc::Listener>,
     osc_error: Option<(u16, String)>,
+    osc_tried: Option<Instant>,
     osc_tx: Sender<Command>,
     osc_rx: Receiver<Command>,
     /// Commands from the web remote (apart, so the log can say so).
     web_tx: Sender<Command>,
     web_rx: Receiver<Command>,
     ndi: Option<ndi::Sender>,
+    /// The NDI source before, on its way out.
+    ndi_closing: Option<ndi::Closing>,
     ndi_error: Option<String>,
     /// The stage display as an NDI source.
     stage_out: stagewin::StageOut,
@@ -192,6 +223,10 @@ impl App {
             show: Show::default(),
             show_file: None,
             saved: None,
+            saver: crate::saver::Saver::default(),
+            unsaved: None,
+            save_again: None,
+            file_warning: None,
             slides: Vec::new(),
             deck: None,
             loading: None,
@@ -199,8 +234,11 @@ impl App {
             mtime: None,
             changed_on_disk: false,
             last_mtime_check: Instant::now(),
+            mtime_rx: None,
             thumbs: HashMap::new(),
             fulls: HashMap::new(),
+            next_pic: 1,
+            on_air: onair::OnAir::default(),
             full_size: (0, 0),
             first_page: Vec::new(),
             player: Player::default(),
@@ -208,11 +246,13 @@ impl App {
             tc: timecode::Input::default(),
             osc: None,
             osc_error: None,
+            osc_tried: None,
             osc_tx,
             osc_rx,
             web_tx,
             web_rx,
             ndi: None,
+            ndi_closing: None,
             ndi_error: None,
             stage_out: stagewin::StageOut::default(),
             selected: None,
@@ -281,10 +321,12 @@ impl App {
 
     /// Open a presentation or a show file.
     fn open(&mut self, path: &Path, ctx: &egui::Context) {
+        self.save_now();
         let is_show = path
             .extension()
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("lantern"));
+        let mut warning = None;
         let (show, file) = if is_show {
             match Show::load(path) {
                 Ok(s) => (s, path.to_path_buf()),
@@ -295,14 +337,36 @@ impl App {
             }
         } else {
             let f = show_file_for(path);
-            let mut s = Show::load(&f).unwrap_or_else(|_| Show {
-                // Outputs and inputs carry over from the show before.
-                output: self.show.output.clone(),
-                audio: self.show.audio.clone(),
-                timecode: self.show.timecode.clone(),
-                osc_port: self.show.osc_port,
-                ..Show::default()
-            });
+            let mut s = match Show::load(&f) {
+                Ok(s) => s,
+                Err(e) => {
+                    // A show file that can't be read is put aside, never written over.
+                    if f.exists() {
+                        match put_aside(&f) {
+                            Ok(kept) => {
+                                warning = Some(format!(
+                                    "The show file {} is damaged. It is kept as {}; the slides \
+                                     start with fresh settings.",
+                                    file_name(&f),
+                                    file_name(&kept)
+                                ));
+                            }
+                            Err(_) => {
+                                self.load_error = Some(e);
+                                return;
+                            }
+                        }
+                    }
+                    Show {
+                        // Outputs and inputs carry over from the show before.
+                        output: self.show.output.clone(),
+                        audio: self.show.audio.clone(),
+                        timecode: self.show.timecode.clone(),
+                        osc_port: self.show.osc_port,
+                        ..Show::default()
+                    }
+                }
+            };
             s.presentation = path.to_path_buf();
             (s, f)
         };
@@ -310,23 +374,38 @@ impl App {
         self.saved = Some(self.show.clone());
         self.show_file = Some(file.clone());
         self.remember(&file);
-        self.player = Player::default();
+        self.file_warning = warning;
+        self.forget_slides();
         self.chase.reset();
         self.selected = None;
         self.load(ctx);
+    }
+
+    /// Nothing of the show before stays: GO must not play it under the new name.
+    fn forget_slides(&mut self) {
+        self.player = Player::default();
+        self.deck = None;
+        self.slides.clear();
+        self.first_page.clear();
+        self.clips.clear();
+        self.video = None;
+        self.prev_video = None;
+        self.thumbs.clear();
+        self.fulls.clear();
     }
 
     /// (Re)load the presentation of the show in the background.
     fn load(&mut self, ctx: &egui::Context) {
         let path = self.show.presentation.clone();
         self.mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        self.mtime_rx = None;
         self.changed_on_disk = false;
         self.load_error = None;
         let status = Arc::new(Mutex::new("Reading the presentation…".to_string()));
         let (tx, rx) = channel();
         let (st, c) = (status.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let r = (|| {
+            let read = || -> Loaded {
                 let is_pdf = path
                     .extension()
                     .and_then(|e| e.to_str())
@@ -367,6 +446,8 @@ impl App {
                     })?
                 };
                 let bytes = std::fs::read(&pdf).map_err(|e| format!("{}: {e}", pdf.display()))?;
+                let c2 = c.clone();
+                let deck = Deck::open(bytes, move || c2.request_repaint())?;
                 let clips = match &info {
                     Some(i) => video::prepare_clips(&path, i, &|s| {
                         if let Ok(mut g) = st.lock() {
@@ -376,8 +457,10 @@ impl App {
                     }),
                     None => Vec::new(),
                 };
-                Ok((path, info, bytes, clips))
-            })();
+                Ok((path.clone(), info, deck, clips))
+            };
+            let r = deck::guarded(|| Some(read()))
+                .unwrap_or_else(|| Err("The presentation is damaged and can't be read.".into()));
             let _ = tx.send(r);
             c.request_repaint();
         });
@@ -390,15 +473,8 @@ impl App {
 
     fn finish_load(&mut self, r: Loaded) {
         self.loading = None;
-        let (path, info, bytes, clips) = match r {
+        let (path, info, deck, clips) = match r {
             Ok(v) => v,
-            Err(e) => {
-                self.load_error = Some(e);
-                return;
-            }
-        };
-        let deck = match Deck::open(bytes) {
-            Ok(d) => d,
             Err(e) => {
                 self.load_error = Some(e);
                 return;
@@ -428,7 +504,7 @@ impl App {
         };
         self.video = None;
         self.prev_video = None;
-        self.show.match_slides(&self.slides);
+        let from = self.show.match_slides(&self.slides);
         if self.saved.as_ref().is_some_and(|s| s.slides.is_empty()) {
             self.saved = Some(self.show.clone());
         }
@@ -437,15 +513,19 @@ impl App {
         let th = (tw as f32 / deck.aspect).round() as u32;
         // The list shows each slide finished.
         for s in 0..self.slides.len() {
-            deck.request(self.full_page(s), tw, th, Kind::Thumb);
+            deck.thumb(self.full_page(s), tw, th);
         }
         self.thumbs.clear();
         self.fulls.clear();
         if let Some(c) = self.player.current {
-            if c >= self.slides.len() {
-                self.player.current = None;
-            }
-            self.player.step = self.player.step.min(self.steps_of(c));
+            // The slide on the outputs stays the same one when others came or went before it.
+            let now = from
+                .iter()
+                .position(|f| *f == Some(c))
+                .unwrap_or(c)
+                .min(self.slides.len().saturating_sub(1));
+            self.player.current = (!self.slides.is_empty()).then_some(now);
+            self.player.step = self.player.step.min(self.steps_of(now));
         }
         self.player.previous = None;
         self.deck = Some(deck);
@@ -470,16 +550,57 @@ impl App {
         }
     }
 
+    /// Every frame: write changes, collected for a moment (a slider being dragged).
     fn autosave(&mut self) {
+        for r in self.saver.results() {
+            self.saved_as(r);
+        }
         if self.saved.as_ref() == Some(&self.show) {
+            self.unsaved = None;
             return;
         }
-        if let Some(f) = &self.show_file {
-            match self.show.save(f) {
-                Ok(()) => self.saved = Some(self.show.clone()),
-                Err(e) => self.note(format!("Saving failed: {e}")),
+        let since = *self.unsaved.get_or_insert_with(Instant::now);
+        if since.elapsed() >= SAVE_AFTER
+            && !self.saver.busy()
+            && self.save_again.is_none_or(|t| Instant::now() >= t)
+        {
+            self.hand_over();
+        }
+    }
+
+    fn hand_over(&mut self) {
+        let Some(f) = self.show_file.clone() else {
+            return;
+        };
+        match self.show.text(&f) {
+            Ok(t) => {
+                self.saver.save(f, t);
+                self.saved = Some(self.show.clone());
+                self.unsaved = None;
+            }
+            Err(e) => self.saved_as(Err(e)),
+        }
+    }
+
+    fn saved_as(&mut self, r: Result<(), String>) {
+        match r {
+            Ok(()) => self.save_again = None,
+            Err(e) => {
+                self.note(format!("Saving failed: {e}"));
+                self.save_again = Some(Instant::now() + Duration::from_secs(3));
+                // Not written: a change again.
+                self.saved = None;
             }
         }
+    }
+
+    /// Write what is not written yet and wait for it (another show, closing).
+    pub(crate) fn save_now(&mut self) {
+        if self.saved.as_ref().is_some_and(|s| *s != self.show) || self.save_again.is_some() {
+            self.hand_over();
+        }
+        let r = self.saver.finish(Duration::from_secs(5));
+        self.saved_as(r);
     }
 
     // ---------------------------------------------------------------- playback
@@ -492,7 +613,7 @@ impl App {
         self.show
             .output
             .display
-            .and_then(|d| self.displays.get(d))
+            .and_then(|d| self.display(d))
             .map(|d| (d.px[0].max(320), d.px[1].max(240)))
             .unwrap_or((1920, 1080))
     }
@@ -502,7 +623,7 @@ impl App {
         self.show
             .output
             .display
-            .and_then(|d| self.displays.get(d))
+            .and_then(|d| self.display(d))
             .and_then(|d| d.hz)
     }
 
@@ -521,7 +642,7 @@ impl App {
         if self.show.output.fps_auto {
             self.output_fps().min(60)
         } else {
-            self.output_fps()
+            self.output_fps().min(ndi::MAX_FPS)
         }
     }
 
@@ -583,7 +704,11 @@ impl App {
         match c {
             Command::Go => self.go(),
             Command::Back => self.back(),
+            Command::Slide(i) if i >= self.slides.len() => {
+                self.note(format!("There is no slide {}", i.saturating_add(1)));
+            }
             Command::Slide(i) => self.goto_by(Some(i), logui::Why::Jump),
+            Command::First if self.slides.is_empty() => {}
             Command::First => self.goto_by(Some(0), logui::Why::First),
             Command::Reset => self.goto_by(None, logui::Why::Reset),
             Command::Video(v) => self.video_command(v),
@@ -621,11 +746,13 @@ impl App {
         }
         want.extend(self.selected.map(|s| self.full_page(s)));
         want.retain(|p| *p < deck.pages);
-        for p in &want {
-            if !self.fulls.contains_key(p) {
-                deck.request(*p, size.0, size.1, Kind::Full);
-            }
-        }
+        // In this order: the slide jumped to first.
+        let jobs: Vec<_> = want
+            .iter()
+            .filter(|p| !self.fulls.contains_key(p))
+            .map(|p| (*p, size.0, size.1))
+            .collect();
+        deck.want(&jobs);
         if self.fulls.len() > 8 {
             self.fulls.retain(|p, _| want.contains(p));
         }
@@ -633,6 +760,7 @@ impl App {
 
     fn receive_pictures(&mut self, ctx: &egui::Context) {
         let Some(deck) = &self.deck else { return };
+        let mut failed = None;
         for r in deck.poll() {
             let ci = egui::ColorImage::from_rgba_unmultiplied(
                 [r.image.w as usize, r.image.h as usize],
@@ -656,15 +784,27 @@ impl App {
                         ci,
                         egui::TextureOptions::LINEAR,
                     );
+                    self.next_pic += 1;
                     self.fulls.insert(
                         r.page,
                         Full {
+                            id: self.next_pic,
                             image: r.image,
                             tex,
                         },
                     );
+                    if r.failed {
+                        failed = Some(r.page);
+                    }
                 }
             }
+        }
+        if let Some(p) = failed {
+            let slide = self.first_page.iter().rposition(|f| *f <= p).unwrap_or(p);
+            self.note(format!(
+                "Slide {} can't be drawn (damaged page) – it is shown black",
+                slide + 1
+            ));
         }
     }
 
@@ -688,7 +828,9 @@ impl App {
     fn update_ndi(&mut self) {
         let o = &self.show.output;
         if !o.ndi {
-            self.ndi = None;
+            if let Some(s) = self.ndi.take() {
+                self.ndi_closing = s.close();
+            }
             self.ndi_error = None;
             return;
         }
@@ -705,8 +847,12 @@ impl App {
             .as_ref()
             .is_some_and(|s| s.name == name && s.size == size && s.fps == fps);
         if !fresh {
-            self.ndi = None;
-            match ndi::Sender::start(&name, size.0, size.1, fps, self.audio.mixer.clone()) {
+            if let Some(s) = self.ndi.take() {
+                self.ndi_closing = s.close();
+            }
+            let mixer = self.audio.mixer.clone();
+            let before = self.ndi_closing.take();
+            match ndi::Sender::start(&name, size.0, size.1, fps, mixer, before) {
                 Ok(s) => {
                     self.ndi = Some(s);
                     self.ndi_error = None;
@@ -719,23 +865,26 @@ impl App {
                 }
             }
         }
-        let pic = |p: Option<usize>| p.and_then(|p| self.fulls.get(&p)).map(|f| f.image.clone());
+        if self.ndi.as_ref().is_some_and(ndi::Sender::failed) {
+            self.ndi_error = Some(format!(
+                "NDI could not make the source \"{name}\". Choose another name or restart Lantern."
+            ));
+        }
         let p = &self.player;
+        let a = &self.on_air;
+        let over = |v: Option<&video::Overlay>| v.map(|v| v.for_size(size));
+        let (prev_video, video) = self.overlays();
         let scene = ndi::Scene {
-            previous: pic(self.prev_page()),
-            current: pic(self.live_page()),
-            since: p.since,
-            fade: p.fade,
+            previous: a.prev.as_ref().map(|f| f.image.clone()),
+            current: a.cur.as_ref().map(|f| f.image.clone()),
+            since: a.since.unwrap_or(p.since),
+            fade: a.fade,
             black_from: p.black_level(),
             black_to: p.black_level(),
             black_since: Instant::now(),
             black_fade: show::BLACKOUT_FADE,
-            previous_video: self.prev_video.as_ref().map(|v| (v.image.clone(), v.at)),
-            current_video: self
-                .video
-                .as_ref()
-                .and_then(|v| v.overlay.as_ref())
-                .map(|v| (v.image.clone(), v.at)),
+            previous_video: over(prev_video),
+            current_video: over(video),
             test: self.test_for_ndi(),
         };
         if let Some(s) = &self.ndi {
@@ -746,9 +895,11 @@ impl App {
     fn update_osc(&mut self, ctx: &egui::Context) {
         let port = self.show.osc_port;
         if self.osc.as_ref().map(|l| l.port) != Some(port)
-            && self.osc_error.as_ref().is_none_or(|(p, _)| *p != port)
+            && (self.osc_error.as_ref().is_none_or(|(p, _)| *p != port)
+                || self.osc_tried.is_none_or(|t| t.elapsed() > RETRY))
         {
             self.osc = None;
+            self.osc_tried = Some(Instant::now());
             let c = ctx.clone();
             match osc::Listener::start(port, self.osc_tx.clone(), move || c.request_repaint()) {
                 Ok(l) => {
@@ -767,8 +918,16 @@ impl App {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
+        // Fresh presses only (a key held down must not run through the slides), and none that
+        // belong to a shortcut (Cmd+P, Cmd+B).
+        let fresh = |i: &egui::InputState, k: Key| {
+            i.events.iter().any(|e| {
+                matches!(e, egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. }
+                    if *key == k && !modifiers.command && !modifiers.ctrl && !modifiers.alt)
+            })
+        };
         let (go, back, black, first, open, settings, reload, escape, mode) = ctx.input(|i| {
-            let any = |ks: &[Key]| ks.iter().any(|k| i.key_pressed(*k));
+            let any = |ks: &[Key]| ks.iter().any(|k| fresh(i, *k));
             (
                 any(&[
                     Key::Space,
@@ -801,7 +960,7 @@ impl App {
             self.log.open = !self.log.open;
         }
         // K: play / pause the live slide's video or sound.
-        if ctx.input(|i| i.key_pressed(Key::K) && !i.modifiers.command) {
+        if ctx.input(|i| fresh(i, Key::K)) {
             self.video_command(osc::VideoCmd::Toggle);
         }
         if (open || reload) && self.live() {
@@ -851,10 +1010,10 @@ impl App {
             return;
         }
         let (mut prev, mut cur) = (
-            self.tex(self.prev_page()).cloned(),
-            self.tex(self.live_page()).cloned(),
+            self.on_air.prev.as_ref().map(|f| f.tex.clone()),
+            self.on_air.cur.as_ref().map(|f| f.tex.clone()),
         );
-        let (mut mix, mut black) = (self.player.mix(), self.player.black_level());
+        let (mut mix, mut black) = (self.on_air.mix(), self.player.black_level());
         let (pv, cv) = self.overlays();
         let (mut pv, mut cv) = (pv.cloned(), cv.cloned());
         if let Some(t) = &self.test.tex {
@@ -864,7 +1023,9 @@ impl App {
         let borderless =
             cfg!(target_os = "macos") || std::env::var_os("LANTERN_BORDERLESS").is_some();
         for (n, m) in outs.into_iter().enumerate() {
-            let Some(d) = self.displays.get(m).cloned() else {
+            let Some(d) = self.display(m).cloned() else {
+                // Back later: the same moment to start.
+                self.output_started.remove(&m);
                 continue;
             };
             // Give the display a moment after switching on (fullscreen on macOS).
@@ -883,7 +1044,7 @@ impl App {
                     .with_inner_size([d.size[0] / zoom, d.size[1] / zoom])
                     .with_window_level(egui::WindowLevel::AlwaysOnTop);
             } else {
-                b = b.with_fullscreen(true).with_monitor(m);
+                b = b.with_fullscreen(true).with_monitor(d.system.unwrap_or(m));
             }
             let mut closed = false;
             ctx.show_viewport_immediate(
@@ -1009,7 +1170,7 @@ impl App {
                     .output
                     .displays()
                     .into_iter()
-                    .filter(|d| *d < self.displays.len())
+                    .filter(|d| self.display(*d).is_some())
                     .map(|d| (d + 1).to_string())
                     .collect();
                 match on.len() {
@@ -1458,9 +1619,9 @@ impl App {
                     None => paint_output(
                         ui.painter(),
                         r,
-                        self.tex(self.prev_page()),
-                        self.tex(self.live_page()),
-                        self.player.mix(),
+                        self.on_air.prev.as_ref().map(|f| &f.tex),
+                        self.on_air.cur.as_ref().map(|f| &f.tex),
+                        self.on_air.mix(),
                         self.player.black_level(),
                         pv,
                         cv,
@@ -1930,6 +2091,9 @@ impl App {
         let label = |d: Option<usize>, ds: &[Disp]| match d {
             None => "Off".to_string(),
             Some(i) => match ds.get(i) {
+                Some(x) if x.system.is_none() => {
+                    format!("{} – {} (not connected)", i + 1, x.name)
+                }
                 Some(x) => format!(
                     "{} – {} ({}×{}){}",
                     i + 1,
@@ -1979,7 +2143,7 @@ impl App {
                         }
                         for i in list {
                             let mut on = o.more.contains(&i);
-                            let text = if i < self.displays.len() {
+                            let text = if self.displays.get(i).is_some_and(|d| d.system.is_some()) {
                                 format!("Display {}", i + 1)
                             } else {
                                 format!("Display {} (not connected)", i + 1)
@@ -2458,6 +2622,18 @@ impl App {
                             ui.label(RichText::new(&st.text).small());
                         }
                     }
+                });
+            });
+        }
+        if let Some(w) = self.file_warning.clone() {
+            banner(ui, WARN, |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("OK").clicked() {
+                        self.file_warning = None;
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(w).wrap());
+                    });
                 });
             });
         }
@@ -2959,56 +3135,84 @@ fn style(ctx: &egui::Context) {
     crate::theme::apply(ctx);
 }
 
+/// The latest show is written before the window is gone.
+impl Drop for App {
+    fn drop(&mut self) {
+        self.save_now();
+    }
+}
+
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        // Displays.
+    /// The show itself. Also called while the Lantern window is minimised or covered (then `ui`
+    /// is not): timecode, remotes, NDI, sound and the automatic saving go on. No input here,
+    /// what `ctx.input` has then is old.
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if self.displays_at.elapsed() > Duration::from_secs(2) {
             self.displays_at = Instant::now();
-            if let Some(w) = frame.winit_window() {
-                let current = w.current_monitor();
-                self.displays = w
-                    .available_monitors()
-                    .map(|m| {
-                        let (size, pos, scale) =
-                            (m.size(), m.position(), m.scale_factor().max(0.1) as f32);
-                        let best = m
-                            .video_modes()
-                            .filter(|v| v.size() == size)
-                            .map(|v| v.refresh_rate_millihertz())
-                            .chain(m.refresh_rate_millihertz())
-                            .max()
-                            .filter(|mhz| *mhz > 0);
-                        Disp {
-                            name: m.name().unwrap_or_else(|| "Display".into()),
-                            pos: [pos.x as f32 / scale, pos.y as f32 / scale],
-                            size: [size.width as f32 / scale, size.height as f32 / scale],
-                            px: [size.width, size.height],
-                            here: current.as_ref() == Some(&m),
-                            hz: best.map(|mhz| (mhz + 500) / 1000),
-                        }
-                    })
-                    .collect();
-            }
+            self.look_at_displays(frame);
         }
         if self.office_found.is_none() && self.office_checked.elapsed() > Duration::from_secs(3) {
             self.office_checked = Instant::now();
             self.office_found = office::find();
         }
         // Loading finished?
-        if let Some(r) = self.loading.as_ref().and_then(|l| l.rx.try_recv().ok()) {
-            self.finish_load(r);
-        }
-        // Presentation changed on disk?
-        if self.deck.is_some() && self.last_mtime_check.elapsed() > Duration::from_secs(2) {
-            self.last_mtime_check = Instant::now();
-            let m = std::fs::metadata(&self.show.presentation)
-                .and_then(|m| m.modified())
-                .ok();
-            if m.is_some() && m != self.mtime {
-                self.changed_on_disk = true;
+        match self.loading.as_ref().map(|l| l.rx.try_recv()) {
+            Some(Ok(r)) => self.finish_load(r),
+            Some(Err(TryRecvError::Disconnected)) => {
+                self.finish_load(Err("Reading the presentation broke off.".into()));
             }
+            _ => {}
         }
+        self.look_at_file();
+        self.tc.apply(&self.show.timecode.clone());
+        self.update_osc(ctx);
+        self.update_web(ctx);
+        self.follow_timecode();
+        self.update_video(ctx);
+        self.update_test_picture(ctx);
+        let peak = self.audio.mixer.take_peak();
+        for (m, p) in self.meter.iter_mut().zip(peak) {
+            *m = p.max(*m * 0.85);
+        }
+        if self.meter.iter().any(|m| *m > 1e-3) {
+            ctx.request_repaint_after(Duration::from_millis(33));
+        }
+        self.receive_pictures(ctx);
+        self.want_pictures();
+        self.update_on_air();
+        self.update_ndi();
+        self.update_stage_ndi(frame);
+        if self.screen == start::Screen::Main {
+            self.update_health();
+            self.update_log();
+        } else {
+            crate::suite_status::set(Default::default());
+        }
+        self.autosave();
+
+        let osc_port = self.osc.as_ref().map(|l| l.port);
+        let rtp = self
+            .tc
+            .rtp_port()
+            .map(|p| (self.show.timecode.rtp_name.clone(), p));
+        let web_port = self.web.server.as_ref().map(|w| w.port).filter(|p| *p != 0);
+        self.net.update(osc_port, rtp, web_port);
+
+        if self.player.animating() || self.on_air.mix() < 1.0 {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(
+                if self.show.timecode.source == TcSource::Off {
+                    250
+                } else {
+                    33
+                },
+            ));
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
         // Dropped files.
         let dropped: Option<PathBuf> = ctx.input(|i| {
             i.raw
@@ -3026,42 +3230,14 @@ impl eframe::App for App {
                 start::Screen::Wizard(_) => {}
             }
         }
-        self.tc.apply(&self.show.timecode.clone());
-        self.update_osc(&ctx);
-        self.update_web(&ctx);
         if self.screen == start::Screen::Main {
             self.keys(&ctx);
+            // What a key just did shows in this very frame.
+            self.want_pictures();
+            self.update_on_air();
         }
-        self.follow_timecode();
-        self.update_video(&ctx);
-        self.update_test_picture(&ctx);
-        let peak = self.audio.mixer.take_peak();
-        for (m, p) in self.meter.iter_mut().zip(peak) {
-            *m = p.max(*m * 0.85);
-        }
-        if self.meter.iter().any(|m| *m > 1e-3) {
-            ctx.request_repaint_after(Duration::from_millis(33));
-        }
-        self.receive_pictures(&ctx);
-        self.want_pictures();
-        self.update_ndi();
-        self.update_stage_ndi(frame);
-        if self.screen == start::Screen::Main {
-            self.update_health();
-        } else {
-            crate::suite_status::set(Default::default());
-        }
-        self.autosave();
         self.output_window(&ctx);
         self.stage_window(&ctx);
-
-        let osc_port = self.osc.as_ref().map(|l| l.port);
-        let rtp = self
-            .tc
-            .rtp_port()
-            .map(|p| (self.show.timecode.rtp_name.clone(), p));
-        let web_port = self.web.server.as_ref().map(|w| w.port).filter(|p| *p != 0);
-        self.net.update(osc_port, rtp, web_port);
 
         match self.screen {
             start::Screen::Main => self.main_window(ui),
@@ -3078,19 +3254,35 @@ impl eframe::App for App {
                 self.toast(&ctx);
             }
         }
-        if self.screen == start::Screen::Main {
-            self.update_log();
-        }
-        if self.player.animating() {
+        // GO in this frame: go on at once.
+        if self.player.animating() || self.on_air.moving() {
             ctx.request_repaint();
-        } else {
-            ctx.request_repaint_after(Duration::from_millis(
-                if self.show.timecode.source == TcSource::Off {
-                    250
-                } else {
-                    33
-                },
-            ));
+        }
+    }
+}
+
+impl App {
+    /// Whether the presentation changed on the disk (every two seconds).
+    fn look_at_file(&mut self) {
+        if let Some(r) = self.mtime_rx.as_ref().map(|rx| rx.try_recv()) {
+            match r {
+                Ok(m) => {
+                    self.mtime_rx = None;
+                    if self.deck.is_some() && m.is_some() && m != self.mtime {
+                        self.changed_on_disk = true;
+                    }
+                }
+                Err(TryRecvError::Disconnected) => self.mtime_rx = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        } else if self.deck.is_some() && self.last_mtime_check.elapsed() > Duration::from_secs(2) {
+            self.last_mtime_check = Instant::now();
+            let (tx, rx) = channel();
+            let file = self.show.presentation.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(std::fs::metadata(file).and_then(|m| m.modified()).ok());
+            });
+            self.mtime_rx = Some(rx);
         }
     }
 }
@@ -3168,10 +3360,14 @@ impl App {
 
 #[path = "app_builds.rs"]
 mod buildsui;
+#[path = "app_displays.rs"]
+mod displays;
 #[path = "app_health.rs"]
 mod health;
 #[path = "app_log.rs"]
 mod logui;
+#[path = "app_onair.rs"]
+mod onair;
 #[path = "app_stage.rs"]
 mod stagewin;
 #[path = "app_start.rs"]

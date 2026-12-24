@@ -19,6 +19,22 @@ pub(super) struct Overlay {
     pub of: (u32, u32),
 }
 
+impl Overlay {
+    /// The frame and where it goes in an output of this size (it may have changed since).
+    pub fn for_size(&self, size: (u32, u32)) -> (Image, (u32, u32)) {
+        if self.of == size || self.of.0 == 0 || self.of.1 == 0 {
+            return (self.image.clone(), self.at);
+        }
+        let scale = |v: u32, from: u32, to: u32| {
+            (u64::from(v) * u64::from(to) / u64::from(from)).min(u64::from(to)) as u32
+        };
+        let x = |v| scale(v, self.of.0, size.0);
+        let y = |v| scale(v, self.of.1, size.1);
+        let image = deck::refit(&self.image, x(self.size.0).max(2), y(self.size.1).max(2));
+        (image, (x(self.at.0), y(self.at.1)))
+    }
+}
+
 /// The video of the slide on the output.
 pub(super) struct VideoNow {
     pub slide: usize,
@@ -207,7 +223,7 @@ impl App {
                 self.prev_video = old.overlay;
             }
         }
-        if self.player.mix() >= 1.0 {
+        if self.player.mix() >= 1.0 && !self.on_air.moving() {
             self.prev_video = None;
         }
         if self.video.is_none() {
@@ -589,6 +605,10 @@ impl App {
 
     /// The video overlays for drawing: (slide before, live slide).
     pub(super) fn overlays(&self) -> (Option<&Overlay>, Option<&Overlay>) {
+        if self.on_air.waiting {
+            // Still the slide before.
+            return (None, self.prev_video.as_ref());
+        }
         (
             self.prev_video.as_ref(),
             self.video.as_ref().and_then(|v| v.overlay.as_ref()),

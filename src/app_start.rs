@@ -114,7 +114,7 @@ impl App {
 
     /// The start screen again (from the main window).
     pub(super) fn back_to_start(&mut self) {
-        self.autosave();
+        self.save_now();
         self.start.form = Form::None;
         self.start.error = None;
         self.screen = Screen::Start;
@@ -692,7 +692,7 @@ impl App {
         let o = &self.show.output;
         let display = match o.display {
             None => "Off".to_string(),
-            Some(i) => match self.displays.get(i) {
+            Some(i) => match self.display(i) {
                 Some(d) => format!("Display {} – {} ({}×{})", i + 1, d.name, d.px[0], d.px[1]),
                 None => format!("Display {} (not connected)", i + 1),
             },
@@ -843,7 +843,7 @@ impl App {
 
     pub(super) fn finish_wizard(&mut self) {
         self.test.on = false;
-        self.autosave();
+        self.save_now();
         self.screen = Screen::Main;
     }
 }

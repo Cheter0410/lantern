@@ -197,6 +197,41 @@ fn has_tag(n: &roxmltree::Node, name: &str) -> bool {
     n.is_element() && n.tag_name().name() == name
 }
 
+/// `%20` in a link. What is no escape stays as it is.
+fn unescape(s: &str) -> String {
+    let hex = |b: Option<&u8>| b.and_then(|b| char::from(*b).to_digit(16));
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match (b[i], hex(b.get(i + 1)), hex(b.get(i + 2))) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (c, ..) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
+}
+
+/// The path of a linked file: `file:///Users/me/a%20b.mp4`, `file:///C:/a.mp4`, or a path.
+fn link_path(target: &str) -> String {
+    let Some(p) = target.strip_prefix("file://") else {
+        return target.to_string();
+    };
+    let p = unescape(p.strip_prefix("localhost").unwrap_or(p));
+    let b = p.as_bytes();
+    // Windows: no slash in front of the drive letter.
+    if b.len() > 2 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+        return p[1..].to_string();
+    }
+    p
+}
+
 /// The first video on a slide (embedded or linked), with its playback
 /// settings from the slide's timing.
 fn video(
@@ -224,13 +259,11 @@ fn video(
         .or_else(|| rel("videoFile", "link"))
         .or_else(|| rel("audioFile", "link"))?;
     let source = if target.contains("://") || target.starts_with('/') || target.contains(':') {
-        // file:///… or an absolute path.
-        let t = target.strip_prefix("file://").unwrap_or(&target);
-        MediaSource::Linked(t.to_string())
+        MediaSource::Linked(link_path(&target))
     } else if target.starts_with("ppt/") {
         MediaSource::Embedded(target)
     } else {
-        MediaSource::Linked(target)
+        MediaSource::Linked(unescape(&target))
     };
     let c_nv = pic.descendants().find(|d| has_tag(d, "cNvPr"));
     let id = c_nv.and_then(|n| n.attribute("id")).unwrap_or("");
@@ -343,7 +376,10 @@ pub fn read(path: &Path) -> Result<Info, String> {
         let Ok(sd) = roxmltree::Document::parse(&sx) else {
             continue;
         };
-        let hidden = sd.root_element().attribute("show") == Some("0");
+        let hidden = sd
+            .root_element()
+            .attribute("show")
+            .is_some_and(|v| matches!(v, "0" | "false"));
         let mut title = placeholder_text(&sd, &["title", "ctrTitle"]);
         if title.is_empty() {
             // No title placeholder: the first text on the slide.
@@ -491,6 +527,67 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A copy of a test presentation with one part changed.
+    fn changed(name: &str, part: &str, change: impl Fn(String) -> String) -> std::path::PathBuf {
+        use std::io::{Read, Write};
+        let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("testdata")
+            .join(name);
+        let mut z = zip::ZipArchive::new(std::fs::File::open(src).unwrap()).unwrap();
+        let file = std::env::temp_dir().join(format!(
+            "lantern-changed-{}-{:?}-{name}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+        for i in 0..z.len() {
+            let mut f = z.by_index(i).unwrap();
+            let mut data = Vec::new();
+            f.read_to_end(&mut data).unwrap();
+            if f.name() == part {
+                data = change(String::from_utf8(data).unwrap()).into_bytes();
+            }
+            w.start_file(f.name(), zip::write::SimpleFileOptions::default())
+                .unwrap();
+            w.write_all(&data).unwrap();
+        }
+        w.finish().unwrap();
+        file
+    }
+
+    #[test]
+    fn hidden_slides_in_both_spellings() {
+        for v in ["0", "false"] {
+            let f = changed("demo.pptx", "ppt/slides/slide2.xml", |x| {
+                x.replacen("<p:sld ", &format!("<p:sld show=\"{v}\" "), 1)
+            });
+            let info = read(&f).unwrap();
+            assert!(info.slides[1].hidden, "show={v}");
+            assert_eq!(info.visible().len(), 2, "show={v}");
+            let _ = std::fs::remove_file(f);
+        }
+    }
+
+    #[test]
+    fn linked_files_are_found_by_their_address() {
+        for (link, path) in [
+            (
+                "file:///Users/me/My%20Clips/a%C3%A9.mp4",
+                "/Users/me/My Clips/aé.mp4",
+            ),
+            ("file:///C:/Shows/a%20b.mp4", "C:/Shows/a b.mp4"),
+            ("my%20clip.mp4", "my clip.mp4"),
+            ("100%.mp4", "100%.mp4"),
+        ] {
+            let mut srels = HashMap::new();
+            srels.insert("r1".to_string(), ("video".to_string(), link.to_string()));
+            let xml = r#"<p:sld xmlns:a="a" xmlns:p="p" xmlns:r="r"><p:pic><p:nvPr><a:videoFile r:link="r1"/></p:nvPr></p:pic></p:sld>"#;
+            let doc = roxmltree::Document::parse(xml).unwrap();
+            let v = video(&doc, &srels, (100, 100)).unwrap();
+            assert_eq!(v.source, MediaSource::Linked(path.into()), "{link}");
+        }
     }
 
     #[test]

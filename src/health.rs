@@ -55,6 +55,8 @@ pub struct Facts {
     /// Output display chosen (index) and how many there are.
     pub display: Option<usize>,
     pub displays: usize,
+    /// Numbers of displays that were there and are unplugged.
+    pub gone: Vec<usize>,
     /// The output display is the one the Lantern window is on.
     pub display_is_here: bool,
     /// More displays with the same picture.
@@ -84,6 +86,7 @@ pub struct Facts {
 const TC_STOPPED: f64 = 2.0;
 
 pub fn check(f: &Facts) -> Vec<Issue> {
+    let missing = |d: usize| d >= f.displays || f.gone.contains(&d);
     let mut v = Vec::new();
     let mut add = |key, level, title: String, detail: String, area| {
         v.push(Issue {
@@ -95,7 +98,7 @@ pub fn check(f: &Facts) -> Vec<Issue> {
         });
     };
     match f.display {
-        Some(d) if d >= f.displays => add(
+        Some(d) if missing(d) => add(
             "display-missing",
             Level::Error,
             format!("Display {} is not connected", d + 1),
@@ -125,7 +128,7 @@ pub fn check(f: &Facts) -> Vec<Issue> {
     let gone: Vec<String> = f
         .more
         .iter()
-        .filter(|d| **d >= f.displays)
+        .filter(|d| missing(**d))
         .map(|d| (d + 1).to_string())
         .collect();
     match gone.len() {
@@ -161,7 +164,7 @@ pub fn check(f: &Facts) -> Vec<Issue> {
         );
     }
     match f.stage_display {
-        Some(d) if d >= f.displays => add(
+        Some(d) if missing(d) => add(
             "stage-missing",
             Level::Warn,
             format!("Stage display {} is not connected", d + 1),
@@ -324,6 +327,7 @@ mod tests {
         Facts {
             display: Some(1),
             displays: 2,
+            gone: Vec::new(),
             display_is_here: false,
             more: Vec::new(),
             here: Some(0),
@@ -357,7 +361,16 @@ mod tests {
             displays: 1,
             ..fine()
         };
+        assert_eq!(keys(&f), ["display-missing"]);
+        // Unplugged in the middle: the numbers of the others stay.
+        let f = Facts {
+            displays: 3,
+            gone: vec![1],
+            stage_display: Some(2),
+            ..fine()
+        };
         let i = check(&f);
+        assert_eq!(i.len(), 1);
         assert_eq!(i[0].key, "display-missing");
         assert_eq!(i[0].title, "Display 2 is not connected");
         assert_eq!(i[0].level, Level::Error);

@@ -5,6 +5,9 @@
 use sm_mdns::{Desired, Mdns, RtpAdvert};
 use std::time::{Duration, Instant};
 
+/// OSC and the web remote listen to the whole network; in tests to this computer only.
+pub const LISTEN: &str = if cfg!(test) { "127.0.0.1" } else { "0.0.0.0" };
+
 pub struct Net {
     mdns: Mdns,
     name: String,
@@ -42,6 +45,10 @@ impl Net {
             return;
         }
         self.at = Instant::now();
+        // Tests announce nothing: other people's devices are on this network.
+        if cfg!(test) {
+            return;
+        }
         let want = Desired {
             http_port: web_port,
             lantern: osc_port.map(|port| RtpAdvert {

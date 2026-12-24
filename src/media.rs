@@ -535,8 +535,12 @@ impl Playing {
 /// Paste `video` (already at its pixel size) into a copy of `base` with its
 /// top left corner at `at`.
 pub fn paste(base: &Image, video: &Image, at: (u32, u32)) -> Image {
-    let mut out = (*base.rgba).clone();
     let (x0, y0) = at;
+    // A video parked beside the slide: nothing of it to be seen.
+    if x0 >= base.w || y0 >= base.h {
+        return base.clone();
+    }
+    let mut out = (*base.rgba).clone();
     let cols = video.w.min(base.w.saturating_sub(x0)) as usize;
     for y in 0..video.h.min(base.h.saturating_sub(y0)) {
         let s = (y * video.w) as usize * 4;
@@ -625,6 +629,20 @@ mod tests {
         assert_eq!(out.rgba[(4 + 2) * 4], 9);
         assert_eq!(out.rgba[0], 0);
         assert_eq!(base.rgba[(4 + 2) * 4], 0, "base unchanged");
+    }
+
+    #[test]
+    fn a_video_beside_the_slide_shows_nothing() {
+        let base = Image::black(4, 2);
+        let v = Image {
+            w: 2,
+            h: 2,
+            rgba: Arc::new(vec![9; 16]),
+        };
+        // Right of the picture and below it (a video parked beside the slide).
+        for at in [(4, 1), (9, 0), (0, 2), (3, 7)] {
+            assert_eq!(paste(&base, &v, at).rgba, base.rgba, "{at:?}");
+        }
     }
 
     #[test]

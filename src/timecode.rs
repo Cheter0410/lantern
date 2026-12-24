@@ -6,6 +6,7 @@
 use crate::show::{TcSettings, TcSource};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use sm_timecode::{LtcDecoder, MtcEvent, MtcReceiver, Timecode};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -39,6 +40,11 @@ fn tc_secs(tc: Timecode, fps: f64) -> f64 {
 /// A frame stops counting as "running" this long after the last one.
 const HOLD: Duration = Duration::from_millis(250);
 
+/// An audio input gives sound many times a second, also silence; nothing for this long: gone.
+const SILENT: Duration = Duration::from_secs(3);
+/// How often the MIDI input is looked for in the list.
+const LOOK: Duration = Duration::from_secs(2);
+
 pub struct Input {
     cfg: TcSettings,
     latest: Arc<Mutex<Latest>>,
@@ -47,6 +53,13 @@ pub struct Input {
     rtp: Option<sm_rtpmidi::Session>,
     midi: Option<midir::MidiInputConnection<()>>,
     level: Arc<Mutex<f32>>,
+    /// The audio input still gives sound (when it last did), and whether it said it failed.
+    heard: Arc<Mutex<Instant>>,
+    broken: Arc<AtomicBool>,
+    /// The MIDI input connected to, and when it was last looked for.
+    midi_name: String,
+    looked: Instant,
+    missed: u8,
     /// The input could not start: try again from then on (a port may appear).
     retry_at: Option<Instant>,
 }
@@ -61,6 +74,11 @@ impl Default for Input {
             rtp: None,
             midi: None,
             level: Arc::default(),
+            heard: Arc::new(Mutex::new(Instant::now())),
+            broken: Arc::default(),
+            midi_name: String::new(),
+            looked: Instant::now(),
+            missed: 0,
             retry_at: None,
         }
     }
@@ -145,8 +163,43 @@ fn mtc_sink(latest: Arc<Mutex<Latest>>) -> impl FnMut(&[u8]) + Send + 'static {
 }
 
 impl Input {
+    /// The device was unplugged or switched off: let go of it, so it is opened again when it
+    /// is back.
+    fn watch(&mut self) {
+        let quiet = self.heard.lock().map(|t| t.elapsed()).unwrap_or_default();
+        if self._stream.is_some() && (self.broken.load(Ordering::Relaxed) || quiet > SILENT) {
+            self._stream = None;
+            self.lost("The audio input");
+        }
+        if self.midi.is_some() && self.looked.elapsed() > LOOK {
+            self.looked = Instant::now();
+            if midi_inputs().contains(&self.midi_name) {
+                self.missed = 0;
+            } else {
+                self.missed += 1;
+            }
+            // Twice in a row: a list that failed once must not cut a working input.
+            if self.missed >= 2 {
+                self.missed = 0;
+                if let Some(c) = self.midi.take() {
+                    c.close();
+                }
+                let name = self.midi_name.clone();
+                self.lost(&format!("MIDI input \"{name}\""));
+            }
+        }
+    }
+
+    fn lost(&mut self, what: &str) {
+        self.retry_at = Some(Instant::now() + Duration::from_secs(1));
+        self.set_status(format!(
+            "{what} is gone – it is opened again when it is back"
+        ));
+    }
+
     /// Follow the settings (restarts the input when they changed).
     pub fn apply(&mut self, cfg: &TcSettings) {
+        self.watch();
         let running = self._stream.is_some()
             || self.rtp.is_some()
             || self.midi.is_some()
@@ -162,10 +215,13 @@ impl Input {
             c.close();
         }
         self._stream = None;
-        self.cfg = cfg.clone();
-        if let Ok(mut l) = self.latest.lock() {
-            *l = Latest::default();
+        // The same input again after a drop-out: where the timecode stood stays to be seen.
+        if *cfg != self.cfg {
+            if let Ok(mut l) = self.latest.lock() {
+                *l = Latest::default();
+            }
         }
+        self.cfg = cfg.clone();
         let r = match cfg.source {
             TcSource::Off => Ok("Off".to_string()),
             TcSource::Ltc => self.start_ltc(),
@@ -273,10 +329,16 @@ impl Input {
             .connect(&port, "Lantern MTC", move |_, bytes, _| sink(bytes), ())
             .map_err(|e| format!("{name}: {e}"))?;
         self.midi = Some(conn);
+        self.midi_name = name.clone();
+        self.looked = Instant::now();
         Ok(format!("Waiting for MIDI timecode on \"{name}\""))
     }
 
     fn start_ltc(&mut self) -> Result<String, String> {
+        // Tests never listen to the microphone.
+        if cfg!(test) {
+            return Err("No audio input in tests".into());
+        }
         let host = cpal::default_host();
         let dev = if self.cfg.ltc_device.is_empty() {
             host.default_input_device()
@@ -301,7 +363,15 @@ impl Input {
         let mut frames = Vec::new();
         let mut peak_at = Instant::now();
         let mut peak = 0.0f32;
+        self.broken.store(false, Ordering::Relaxed);
+        if let Ok(mut h) = self.heard.lock() {
+            *h = Instant::now();
+        }
+        let heard = self.heard.clone();
         let mut feed = move |samples: &mut dyn Iterator<Item = f32>| {
+            if let Ok(mut h) = heard.lock() {
+                *h = Instant::now();
+            }
             mono.clear();
             mono.extend(samples.skip(ch).step_by(channels.max(1)));
             peak = mono.iter().fold(peak, |p, s| p.max(s.abs()));
@@ -331,7 +401,11 @@ impl Input {
                 }
             }
         };
-        let err = |e: cpal::StreamError| eprintln!("LTC input: {e}");
+        let broken = self.broken.clone();
+        let err = move |e: cpal::StreamError| {
+            eprintln!("LTC input: {e}");
+            broken.store(true, Ordering::Relaxed);
+        };
         let cfg: cpal::StreamConfig = config.clone().into();
         let stream = match config.sample_format() {
             cpal::SampleFormat::F32 => dev.build_input_stream(
@@ -443,6 +517,66 @@ mod tests {
         ));
         assert!(!same_port("IAC Driver Bus 1", "IAC Driver Bus 2"));
         assert!(!same_port("Bus 10:30", "Bus 1"));
+    }
+
+    /// A MIDI interface unplugged and plugged in again: timecode comes on by itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_midi_input_comes_back() {
+        use midir::os::unix::VirtualOutput;
+        let name = format!("Lantern replug test {}", std::process::id());
+        let plug = || {
+            midir::MidiOutput::new("Lantern test")
+                .ok()
+                .and_then(|o| o.create_virtual(&name).ok())
+        };
+        let listed = || midi_inputs().into_iter().find(|n| n.contains(&name));
+        let until = |what: &str, done: &mut dyn FnMut() -> bool| {
+            let t0 = Instant::now();
+            while !done() {
+                assert!(t0.elapsed() < Duration::from_secs(12), "waited for {what}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let Some(port) = plug() else { return };
+        until("the port", &mut || listed().is_some());
+        let cfg = TcSettings {
+            source: TcSource::Midi,
+            midi_port: listed().unwrap(),
+            ..Default::default()
+        };
+        let mut input = Input::default();
+        input.apply(&cfg);
+        assert!(input.midi.is_some(), "{}", input.status());
+        port.close();
+        until("the port to go", &mut || {
+            input.apply(&cfg);
+            input.midi.is_none()
+        });
+        assert!(
+            input.status().contains("gone") || input.status().contains("not found"),
+            "{}",
+            input.status()
+        );
+        let Some(mut port) = plug() else { return };
+        until("the connection", &mut || {
+            input.apply(&cfg);
+            input.midi.is_some()
+        });
+        port.send(&[
+            0xF0,
+            0x7F,
+            0x7F,
+            0x01,
+            0x01,
+            (1 << 5) | 10,
+            20,
+            30,
+            12,
+            0xF7,
+        ])
+        .unwrap();
+        until("timecode", &mut || input.reading().is_some());
     }
 
     /// A virtual MIDI source (like an IAC bus) carrying MTC moves the reading.

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// A small PDF with `n` pages, so no LibreOffice is needed.
-fn pdf(n: usize) -> Vec<u8> {
+pub(crate) fn pdf(n: usize) -> Vec<u8> {
     let mut objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         String::new(), // pages, filled in below
@@ -880,7 +880,7 @@ fn web_harness(dir: &Path) -> (Harness<'static, App>, u16) {
         let a = h.state_mut();
         a.show.web.enabled = true;
         // A free port (the settings field holds 1024 and up).
-        a.show.web.port = std::net::TcpListener::bind("0.0.0.0:0")
+        a.show.web.port = std::net::TcpListener::bind("127.0.0.1:0")
             .and_then(|l| l.local_addr())
             .map(|a| a.port())
             .expect("free port");
@@ -1087,6 +1087,7 @@ fn fake_display(n: usize, here: bool) -> super::Disp {
         px: [1920, 1080],
         here,
         hz: Some(60),
+        system: Some(n),
     }
 }
 
@@ -1382,4 +1383,231 @@ fn every_size_and_scaling_fits() {
         }
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+// ---------------------------------------------------------------- what went wrong once
+
+/// A show of `n` slides, loaded, in Edit.
+fn show_of(dir: &Path, n: usize) -> Harness<'static, App> {
+    let file = dir.join("show.pdf");
+    std::fs::write(&file, pdf(n)).expect("write pdf");
+    let mut h = harness_for(file);
+    h.state_mut().settings.live = false;
+    run_until(&mut h, "the slides", |a| a.slides.len() == n);
+    h
+}
+
+fn wait(h: &mut Harness<'_, App>, ms: u64) {
+    let end = Instant::now() + Duration::from_millis(ms);
+    while Instant::now() < end {
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// `/lantern/slide 99` in a show of three slides took the slide off the output.
+#[test]
+fn a_jump_to_a_slide_that_is_not_there_changes_nothing() {
+    use crate::osc::Command;
+    let dir = temp_dir("jump");
+    let mut h = show_of(&dir, 3);
+    h.state_mut().command(Command::Slide(1));
+    h.state_mut().command(Command::Slide(98));
+    h.run_steps(2);
+    assert_eq!(h.state().player.current, Some(1));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A frame rate over 120 made a new NDI source with every picture of the window.
+#[test]
+fn ndi_at_a_high_frame_rate_is_one_source() {
+    let dir = temp_dir("ndi-fps");
+    let mut h = show_of(&dir, 3);
+    {
+        let o = &mut h.state_mut().show.output;
+        o.ndi = true;
+        o.ndi_name = "Fast source".into();
+        o.fps_auto = false;
+        o.fps = 144;
+    }
+    wait(&mut h, 400);
+    assert_eq!(crate::ndi::fake::source("Fast source").made, 1);
+    // Another size: the old source is gone before the new one with the same name comes
+    // (else NDI calls it "Fast source (2)" and receivers lose it).
+    h.state_mut().show.output.resolution = crate::show::Resolution::Hd720;
+    run_until(&mut h, "a picture in the new size", |_| {
+        crate::ndi::fake::source("Fast source").size == (1280, 720)
+    });
+    let s = crate::ndi::fake::source("Fast source");
+    assert_eq!((s.made, s.most, s.alive), (2, 1, 1), "{s:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A jump to a slide not drawn yet, or a change of the output size, went through black.
+#[test]
+fn the_output_holds_the_slide_until_the_next_one_is_drawn() {
+    let dir = temp_dir("hold");
+    let mut h = show_of(&dir, 9);
+    {
+        let o = &mut h.state_mut().show.output;
+        o.ndi = true;
+        o.ndi_name = "Holds".into();
+        o.resolution = crate::show::Resolution::Hd1080;
+    }
+    h.state_mut().command(crate::osc::Command::Go);
+    run_until(&mut h, "the first slide", |a| a.fulls.contains_key(&0));
+    wait(&mut h, 400);
+    let before = crate::ndi::fake::source("Holds");
+    assert!(before.sent > 0);
+    for n in [6, 3, 8, 1] {
+        h.state_mut().command(crate::osc::Command::Slide(n));
+        wait(&mut h, 250);
+    }
+    h.state_mut().show.output.resolution = crate::show::Resolution::Hd720;
+    wait(&mut h, 600);
+    let after = crate::ndi::fake::source("Holds");
+    assert!(after.sent > before.sent + 10);
+    assert_eq!(after.black, before.black, "no black in between: {after:?}");
+    // Reset still goes to black.
+    h.state_mut().command(crate::osc::Command::Reset);
+    wait(&mut h, 900);
+    assert!(crate::ndi::fake::source("Holds").black > after.black);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A file that can't be opened left the slides of the show before under the new name; GO
+/// would have played them.
+#[test]
+fn a_show_that_does_not_load_leaves_nothing_of_the_one_before() {
+    let dir = temp_dir("stale");
+    let mut h = show_of(&dir, 3);
+    let bad = dir.join("Broken.pdf");
+    std::fs::write(&bad, b"%PDF-1.4 not really").expect("write");
+    let ctx = h.ctx.clone();
+    h.state_mut().open(&bad, &ctx);
+    h.state_mut().command(crate::osc::Command::Go);
+    h.run_steps(2);
+    assert_eq!(h.state().player.current, None, "nothing to play yet");
+    run_until(&mut h, "the end of loading", |a| a.loading.is_none());
+    assert!(h.state().load_error.is_some());
+    h.state_mut().command(crate::osc::Command::Go);
+    h.run_steps(2);
+    assert_eq!(h.state().player.current, None);
+    assert!(h.state().slides.is_empty() && h.state().deck.is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A damaged show file next to a presentation was overwritten with an empty one.
+#[test]
+fn a_damaged_show_file_is_kept() {
+    let dir = temp_dir("damaged-show");
+    let bad = b"{ \"slides\": [ {\"title\": \"Intro\", ";
+    std::fs::write(dir.join("show.lantern"), bad).expect("write");
+    let mut h = show_of(&dir, 3);
+    h.state_mut().show.osc_port = 0;
+    let new = dir.join("show.lantern");
+    run_until(&mut h, "a fresh show file", |_| {
+        crate::show::Show::load(&new).is_ok()
+    });
+    let kept = std::fs::read_dir(&dir)
+        .expect("folder")
+        .flatten()
+        .any(|e| std::fs::read(e.path()).is_ok_and(|b| b == bad));
+    assert!(kept, "the damaged file is still there under some name");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Dragging a slider wrote the show file (and waited for the disk) with every picture.
+#[cfg(unix)]
+#[test]
+fn a_drag_does_not_write_the_file_with_every_frame() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = temp_dir("autosave");
+    let mut h = show_of(&dir, 3);
+    let file = dir.join("show.lantern");
+    let ino = || std::fs::metadata(&file).map(|m| m.ino()).unwrap_or(0);
+    let (mut writes, mut last) = (0, ino());
+    let end = Instant::now() + Duration::from_millis(900);
+    let mut n = 0;
+    while Instant::now() < end {
+        n += 1;
+        h.state_mut().show.stage.notes_size = 20.0 + n as f32 / 10.0;
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+        if ino() != last {
+            last = ino();
+            writes += 1;
+        }
+    }
+    assert!(n > 10 && writes <= 4, "{writes} writes in {n} frames");
+    wait(&mut h, 1000);
+    let size = h.state().show.stage.notes_size;
+    let saved = crate::show::Show::load(&file).expect("show");
+    assert_eq!(saved.stage.notes_size, size, "the last value is saved");
+    // Closing right after a change loses nothing.
+    h.state_mut().show.stage.notes_size = 77.0;
+    h.step();
+    drop(h);
+    let saved = crate::show::Show::load(&file).expect("show");
+    assert_eq!(saved.stage.notes_size, 77.0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A key held down ran through the slides; Cmd+P, Cmd+B and Cmd+N moved the show.
+#[test]
+fn held_keys_and_shortcuts_do_not_move_the_show() {
+    let dir = temp_dir("keys");
+    let mut h = show_of(&dir, 9);
+    let key = |h: &mut Harness<'_, App>, key: Key, pressed: bool, modifiers: Modifiers| {
+        h.event(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        });
+        h.step();
+    };
+    for _ in 0..5 {
+        key(&mut h, Key::Space, true, Modifiers::NONE);
+    }
+    key(&mut h, Key::Space, false, Modifiers::NONE);
+    assert_eq!(h.state().player.current, Some(0), "held: one GO");
+    for k in [Key::N, Key::P, Key::B, Key::ArrowRight, Key::Space] {
+        h.key_press_modifiers(Modifiers::COMMAND, k);
+        h.run_steps(2);
+        assert_eq!(h.state().player.current, Some(0), "Cmd+{k:?}");
+        assert!(!h.state().player.blackout, "Cmd+{k:?}");
+    }
+    h.key_press(Key::N);
+    h.run_steps(2);
+    assert_eq!(h.state().player.current, Some(1));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// With the Lantern window minimised or covered (and the show on NDI) only `logic` runs: the
+/// show has to go on.
+#[test]
+fn the_show_goes_on_while_the_window_is_hidden() {
+    let dir = temp_dir("hidden");
+    let mut h = show_of(&dir, 3);
+    let tx = h.state().osc_tx.clone();
+    tx.send(crate::osc::Command::Go).expect("send");
+    let ctx = h.ctx.clone();
+    let mut frame = eframe::Frame::_new_kittest();
+    eframe::App::logic(h.state_mut(), &ctx, &mut frame);
+    assert_eq!(h.state().player.current, Some(0));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Closing: how long each part takes (it once took minutes in tests).
+#[test]
+fn closing_is_quick() {
+    let dir = temp_dir("closing");
+    let h = show_of(&dir, 3);
+    let t = Instant::now();
+    drop(h);
+    println!("closed in {:?}", t.elapsed());
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    let _ = std::fs::remove_dir_all(dir);
 }

@@ -9,6 +9,7 @@ use crate::web::{self, Which};
 pub(super) struct WebUi {
     pub(super) server: Option<web::Server>,
     pub(super) error: Option<(u16, String)>,
+    tried: Option<Instant>,
     at: Option<Instant>,
     /// The QR code for the address (made again when it changes).
     qr: Option<(String, qrcodegen::QrCode)>,
@@ -32,10 +33,17 @@ impl App {
         let running = self.web.server.as_ref().map(|s| s.port);
         // Port 0 (tests) takes any free port: keep that one.
         let wanted = running.filter(|_| cfg.port == 0).unwrap_or(cfg.port);
-        if running != Some(wanted) && self.web.error.as_ref().is_none_or(|(p, _)| *p != cfg.port) {
+        if running != Some(wanted)
+            && (self.web.error.as_ref().is_none_or(|(p, _)| *p != cfg.port)
+                || self.web.tried.is_none_or(|t| t.elapsed() > RETRY))
+        {
             self.web.server = None;
+            self.web.tried = Some(Instant::now());
             let c = ctx.clone();
-            match web::Server::start(cfg.port, self.web_tx.clone(), move || c.request_repaint()) {
+            let pin = cfg.pin.trim();
+            match web::Server::start(cfg.port, pin, self.web_tx.clone(), move || {
+                c.request_repaint()
+            }) {
                 Ok(s) => {
                     self.web.server = Some(s);
                     self.web.error = None;
@@ -59,10 +67,7 @@ impl App {
         let next = cue.map(|(n, _)| n);
         let scene = self.stage_scene();
         let pic = |p: Option<usize>| p.and_then(|p| self.fulls.get(&p)).map(|f| &f.image);
-        let id = |p: Option<usize>| {
-            p.and_then(|p| self.fulls.get(&p))
-                .map(|f| Arc::as_ptr(&f.image.rgba) as u64)
-        };
+        let id = |p: Option<usize>| p.and_then(|p| self.fulls.get(&p)).map(|f| f.id);
         let cur = self.player.current;
         let (now_page, next_page) = (self.live_page(), self.cue_page(cue));
         server.set_pic(Which::Now, id(now_page).unwrap_or(0), pic(now_page));

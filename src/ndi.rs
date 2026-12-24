@@ -63,7 +63,8 @@ const SYNTHESIZE: i64 = i64::MAX;
 type Handle = *mut c_void;
 
 struct Api {
-    _lib: Library,
+    /// Keeps the runtime loaded (none: the stand-in of the tests).
+    _lib: Option<Library>,
     send_create: unsafe extern "C" fn(*const SendCreate) -> Handle,
     send_video: unsafe extern "C" fn(Handle, *const VideoFrame),
     send_audio: unsafe extern "C" fn(Handle, *const AudioFrame),
@@ -76,6 +77,7 @@ struct Api {
 unsafe impl Send for Api {}
 unsafe impl Sync for Api {}
 
+#[cfg_attr(test, allow(dead_code))]
 const LIB_NAME: &str = if cfg!(windows) {
     "Processing.NDI.Lib.x64.dll"
 } else if cfg!(target_os = "macos") {
@@ -84,6 +86,7 @@ const LIB_NAME: &str = if cfg!(windows) {
     "libndi.so"
 };
 
+#[cfg_attr(test, allow(dead_code))]
 fn candidates() -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
     if let Some(dir) = std::env::current_exe()
@@ -133,6 +136,12 @@ fn candidates() -> Vec<String> {
     v
 }
 
+#[cfg(test)]
+fn load() -> Result<Api, String> {
+    Ok(fake::api())
+}
+
+#[cfg(not(test))]
 fn load() -> Result<Api, String> {
     for path in candidates() {
         // SAFETY: loading the NDI runtime and looking up its documented C functions.
@@ -161,7 +170,7 @@ fn load() -> Result<Api, String> {
                     .get(b"NDIlib_send_get_no_connections\0")
                     .ok()
                     .map(|s| *s),
-                _lib: lib,
+                _lib: Some(lib),
             });
         }
     }
@@ -239,7 +248,22 @@ pub fn compose(
     }
 }
 
+/// The highest frame rate sent.
+pub const MAX_FPS: u32 = 120;
+
+/// A source on its way out. The next one under the same name waits for it: with both there at
+/// once NDI would call the new one "name (2)", and receivers would lose the picture.
+pub type Closing = std::thread::JoinHandle<()>;
+
+fn wait_for(before: Option<Closing>) {
+    if let Some(b) = before {
+        let _ = b.join();
+    }
+}
+
 pub struct Sender {
+    thread: Option<Closing>,
+    failed: Arc<AtomicBool>,
     scene: Arc<Mutex<Option<Scene>>>,
     stop: Arc<AtomicBool>,
     /// Receivers watching (-1: not known yet or the runtime can't say).
@@ -269,6 +293,7 @@ impl Sender {
         h: u32,
         fps: u32,
         mixer: Arc<Mixer>,
+        before: Option<Closing>,
     ) -> Result<Sender, String> {
         let api = api()?;
         let scene: Arc<Mutex<Option<Scene>>> = Arc::default();
@@ -277,10 +302,13 @@ impl Sender {
         let receivers = Arc::new(AtomicI32::new(-1));
         let receivers2 = receivers.clone();
         let cname = CString::new(name).map_err(|_| "Invalid NDI name")?;
-        let fps = fps.clamp(1, 120);
-        std::thread::Builder::new()
+        let fps = fps.clamp(1, MAX_FPS);
+        let failed = Arc::new(AtomicBool::new(false));
+        let failed2 = failed.clone();
+        let thread = std::thread::Builder::new()
             .name("lantern-ndi".into())
             .spawn(move || {
+                wait_for(before);
                 let cfg = SendCreate {
                     name: cname.as_ptr(),
                     groups: std::ptr::null(),
@@ -290,6 +318,7 @@ impl Sender {
                 // SAFETY: valid settings; the sender is destroyed below.
                 let snd = unsafe { (api.send_create)(&cfg) };
                 if snd.is_null() {
+                    failed2.store(true, Ordering::Relaxed);
                     return;
                 }
                 let mut buf: Vec<u8> = Vec::new();
@@ -383,6 +412,8 @@ impl Sender {
             })
             .map_err(|e| e.to_string())?;
         Ok(Sender {
+            thread: Some(thread),
+            failed,
             scene,
             stop,
             receivers,
@@ -390,6 +421,17 @@ impl Sender {
             size: (w, h),
             fps,
         })
+    }
+
+    /// Stop sending; the source is gone when the thread is.
+    pub fn close(mut self) -> Option<Closing> {
+        self.stop.store(true, Ordering::Relaxed);
+        self.thread.take()
+    }
+
+    /// NDI would not make the source.
+    pub fn failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
     }
 
     /// Receivers watching, when the runtime says.
@@ -407,6 +449,8 @@ impl Sender {
 /// Sends ready-made pictures (the stage display) as an NDI source: always the newest one, as often
 /// as `fps` says. Without receivers nothing goes over the network.
 pub struct FrameSender {
+    thread: Option<Closing>,
+    failed: Arc<AtomicBool>,
     frame: Arc<Mutex<Option<Arc<Vec<u8>>>>>,
     stop: Arc<AtomicBool>,
     receivers: Arc<AtomicI32>,
@@ -421,7 +465,13 @@ impl Drop for FrameSender {
 }
 
 impl FrameSender {
-    pub fn start(name: &str, w: u32, h: u32, fps: u32) -> Result<FrameSender, String> {
+    pub fn start(
+        name: &str,
+        w: u32,
+        h: u32,
+        fps: u32,
+        before: Option<Closing>,
+    ) -> Result<FrameSender, String> {
         let api = api()?;
         let frame: Arc<Mutex<Option<Arc<Vec<u8>>>>> = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
@@ -429,9 +479,12 @@ impl FrameSender {
         let (frame2, stop2, receivers2) = (frame.clone(), stop.clone(), receivers.clone());
         let cname = CString::new(name).map_err(|_| "Invalid NDI name")?;
         let fps = fps.clamp(1, 60);
-        std::thread::Builder::new()
+        let failed = Arc::new(AtomicBool::new(false));
+        let failed2 = failed.clone();
+        let thread = std::thread::Builder::new()
             .name("lantern-ndi-stage".into())
             .spawn(move || {
+                wait_for(before);
                 let cfg = SendCreate {
                     name: cname.as_ptr(),
                     groups: std::ptr::null(),
@@ -441,6 +494,7 @@ impl FrameSender {
                 // SAFETY: valid settings; the sender is destroyed below.
                 let snd = unsafe { (api.send_create)(&cfg) };
                 if snd.is_null() {
+                    failed2.store(true, Ordering::Relaxed);
                     return;
                 }
                 let black = Arc::new(compose_black(w, h));
@@ -483,12 +537,25 @@ impl FrameSender {
             })
             .map_err(|e| e.to_string())?;
         Ok(FrameSender {
+            thread: Some(thread),
+            failed,
             frame,
             stop,
             receivers,
             name: name.to_string(),
             size: (w, h),
         })
+    }
+
+    /// Stop sending; the source is gone when the thread is.
+    pub fn close(mut self) -> Option<Closing> {
+        self.stop.store(true, Ordering::Relaxed);
+        self.thread.take()
+    }
+
+    /// NDI would not make the source.
+    pub fn failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
     }
 
     /// Receivers watching, when the runtime says.
@@ -508,6 +575,103 @@ fn compose_black(w: u32, h: u32) -> Vec<u8> {
     let mut v = Vec::new();
     compose(None, None, 1.0, 1.0, w, h, &mut v);
     v
+}
+
+/// Stands in for the NDI runtime in tests: nothing goes out on the network, and the tests see
+/// which senders there were and what they sent.
+#[cfg(test)]
+pub mod fake {
+    use super::{AudioFrame, Handle, SendCreate, VideoFrame};
+    use std::ffi::CStr;
+    use std::sync::Mutex;
+
+    #[derive(Clone, Default, Debug)]
+    pub struct Source {
+        pub name: String,
+        /// Senders made under this name, there now, and the most at once.
+        pub made: usize,
+        pub alive: usize,
+        pub most: usize,
+        /// Pictures sent, and how many of them were all black.
+        pub sent: usize,
+        pub black: usize,
+        pub size: (i32, i32),
+    }
+
+    static SOURCES: Mutex<Vec<Source>> = Mutex::new(Vec::new());
+
+    fn with<T>(f: impl FnOnce(&mut Vec<Source>) -> T) -> T {
+        f(&mut SOURCES.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    pub fn source(name: &str) -> Source {
+        with(|s| s.iter().find(|x| x.name == name).cloned()).unwrap_or_default()
+    }
+
+    unsafe extern "C" fn create(c: *const SendCreate) -> Handle {
+        // SAFETY: called with valid settings, as the real one.
+        let name = unsafe { CStr::from_ptr((*c).name) }
+            .to_string_lossy()
+            .to_string();
+        let i = with(|s| {
+            let i = s.iter().position(|x| x.name == name).unwrap_or_else(|| {
+                s.push(Source {
+                    name,
+                    ..Source::default()
+                });
+                s.len() - 1
+            });
+            s[i].made += 1;
+            s[i].alive += 1;
+            s[i].most = s[i].most.max(s[i].alive);
+            i
+        });
+        (i + 1) as Handle
+    }
+
+    unsafe extern "C" fn video(h: Handle, f: *const VideoFrame) {
+        // SAFETY: a valid frame, as for the real one.
+        let (f, px) = unsafe {
+            let f = &*f;
+            let n = (f.stride * f.yres) as usize;
+            (f, std::slice::from_raw_parts(f.data, n))
+        };
+        // Every 97th pixel is enough to tell a slide from black.
+        let black = px
+            .chunks_exact(4)
+            .step_by(97)
+            .all(|p| p[0] < 8 && p[1] < 8 && p[2] < 8);
+        with(|s| {
+            let s = &mut s[h as usize - 1];
+            s.sent += 1;
+            s.black += usize::from(black);
+            s.size = (f.xres, f.yres);
+        });
+        std::thread::sleep(std::time::Duration::from_secs_f64(
+            f64::from(f.rate_d) / f64::from(f.rate_n.max(1)),
+        ));
+    }
+
+    unsafe extern "C" fn audio(_: Handle, _: *const AudioFrame) {}
+
+    unsafe extern "C" fn destroy(h: Handle) {
+        with(|s| s[h as usize - 1].alive -= 1);
+    }
+
+    unsafe extern "C" fn connections(_: Handle, _: u32) -> i32 {
+        1
+    }
+
+    pub(super) fn api() -> super::Api {
+        super::Api {
+            _lib: None,
+            send_create: create,
+            send_video: video,
+            send_audio: audio,
+            send_destroy: destroy,
+            send_connections: Some(connections),
+        }
+    }
 }
 
 #[cfg(test)]

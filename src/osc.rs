@@ -130,6 +130,9 @@ fn flatten(p: OscPacket, out: &mut Vec<rosc::OscMessage>) {
     }
 }
 
+/// Bundles in one packet; no controller sends more.
+const MAX_BUNDLES: usize = 64;
+
 pub struct Listener {
     pub port: u16,
     stop: Arc<AtomicBool>,
@@ -147,8 +150,8 @@ impl Listener {
         tx: Sender<Command>,
         wake: impl Fn() + Send + 'static,
     ) -> Result<Listener, String> {
-        let sock =
-            UdpSocket::bind(("0.0.0.0", port)).map_err(|e| format!("OSC-Port {port}: {e}"))?;
+        let sock = UdpSocket::bind((crate::net::LISTEN, port))
+            .map_err(|e| format!("OSC-Port {port}: {e}"))?;
         sock.set_read_timeout(Some(Duration::from_millis(250)))
             .map_err(|e| e.to_string())?;
         let stop = Arc::new(AtomicBool::new(false));
@@ -161,6 +164,11 @@ impl Listener {
                     let Ok((n, _)) = sock.recv_from(&mut buf) else {
                         continue;
                     };
+                    // The decoder goes one call deeper for each bundle in a bundle: a packet made
+                    // of nothing else would end the program.
+                    if buf[..n].windows(8).filter(|w| w == b"#bundle\0").count() > MAX_BUNDLES {
+                        continue;
+                    }
                     let Ok((_, packet)) = rosc::decoder::decode_udp(&buf[..n]) else {
                         continue;
                     };
@@ -239,6 +247,42 @@ mod tests {
             Some(Command::Blackout(Some(true)))
         );
         assert_eq!(parse("/other", &[]), None);
+    }
+
+    /// The decoder goes one call deeper per bundle in a bundle; a packet full of them can use
+    /// up the stack, and the whole program goes down.
+    #[test]
+    fn bundles_in_bundles_do_no_harm() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = sock.local_addr().unwrap().port();
+        drop(sock);
+        let _l = Listener::start(port, tx, || {}).unwrap();
+        let mut deep: Vec<u8> = Vec::new();
+        for _ in 0..450 {
+            let mut b = b"#bundle\0\0\0\0\0\0\0\0\x01".to_vec();
+            if !deep.is_empty() {
+                b.extend((deep.len() as u32).to_be_bytes());
+                b.extend(&deep);
+            }
+            deep = b;
+        }
+        let go = rosc::encoder::encode(&OscPacket::Bundle(rosc::OscBundle {
+            timetag: (0, 1).into(),
+            content: vec![OscPacket::Message(rosc::OscMessage {
+                addr: "/lantern/go".into(),
+                args: vec![],
+            })],
+        }))
+        .unwrap();
+        let out = UdpSocket::bind("127.0.0.1:0").unwrap();
+        out.send_to(&deep, ("127.0.0.1", port)).unwrap();
+        out.send_to(&go, ("127.0.0.1", port)).unwrap();
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            Command::Go,
+            "an ordinary bundle still works"
+        );
     }
 
     #[test]

@@ -17,6 +17,7 @@ mod office;
 mod osc;
 mod platform;
 mod pptx;
+mod saver;
 mod show;
 mod showfolder;
 mod showlog;
@@ -78,6 +79,10 @@ const MIN_SIZE: [f32; 2] = [900.0, 600.0];
 struct Window(app::App, ui_kit::window::Keeper);
 
 impl eframe::App for Window {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.0.logic(ctx, frame);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.0.ui(ui, frame);
         self.1.track(ui.ctx());
@@ -85,6 +90,7 @@ impl eframe::App for Window {
     }
 
     fn on_exit(&mut self) {
+        self.0.save_now();
         self.1.write(true);
     }
 }

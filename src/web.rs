@@ -38,6 +38,7 @@ struct Shared {
     state: String,
     pics: [Option<Pic>; 2],
     pin: String,
+    active: HashMap<IpAddr, usize>,
     clients: HashMap<IpAddr, Instant>,
     /// Devices showing the stage page.
     stage_clients: HashMap<IpAddr, Instant>,
@@ -55,6 +56,44 @@ impl Drop for Server {
     }
 }
 
+/// Requests answered at the same time, in all and for one device.
+const MAX_REQUESTS: usize = 64;
+const MAX_PER_DEVICE: usize = 16;
+/// A request has to be here, and its answer taken, within this.
+const PATIENCE: Duration = Duration::from_secs(5);
+/// A wrong PIN is answered after this, one at a time: trying them all takes hours.
+const WRONG_PIN: Duration = Duration::from_millis(400);
+static WRONG: Mutex<()> = Mutex::new(());
+
+/// A place among the requests being answered.
+struct Place(Arc<Mutex<Shared>>, IpAddr);
+
+impl Place {
+    fn take(shared: &Arc<Mutex<Shared>>, ip: IpAddr) -> Option<Place> {
+        let mut s = shared.lock().ok()?;
+        let all: usize = s.active.values().sum();
+        let n = s.active.entry(ip).or_default();
+        if all >= MAX_REQUESTS || *n >= MAX_PER_DEVICE {
+            return None;
+        }
+        *n += 1;
+        Some(Place(shared.clone(), ip))
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        if let Ok(mut s) = self.0.lock() {
+            if let Some(n) = s.active.get_mut(&self.1) {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    s.active.remove(&self.1);
+                }
+            }
+        }
+    }
+}
+
 /// Which picture.
 #[derive(Clone, Copy)]
 pub enum Which {
@@ -63,13 +102,15 @@ pub enum Which {
 }
 
 impl Server {
-    /// Listen on `port` (0: any free one) on all addresses.
+    /// Listen on `port` (0: any free one) on all addresses. `pin`: asked for from the first
+    /// request on (empty: none).
     pub fn start(
         port: u16,
+        pin: &str,
         tx: Sender<Command>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Server, String> {
-        let listener = TcpListener::bind(("0.0.0.0", port)).map_err(|e| {
+        let listener = TcpListener::bind((crate::net::LISTEN, port)).map_err(|e| {
             if e.kind() == std::io::ErrorKind::AddrInUse {
                 format!("Port {port} is taken by another program – choose another one.")
             } else {
@@ -78,7 +119,10 @@ impl Server {
         })?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-        let shared: Arc<Mutex<Shared>> = Arc::default();
+        let shared = Arc::new(Mutex::new(Shared {
+            pin: pin.to_string(),
+            ..Shared::default()
+        }));
         let stop = Arc::new(AtomicBool::new(false));
         let (sh, st) = (shared.clone(), stop.clone());
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
@@ -88,11 +132,16 @@ impl Server {
                 while !st.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((stream, peer)) => {
+                            // One device (or a broken program) can't take all the threads.
+                            let Some(place) = Place::take(&sh, peer.ip()) else {
+                                continue;
+                            };
                             let (sh, tx, wake) = (sh.clone(), tx.clone(), wake.clone());
                             let _ = std::thread::Builder::new()
                                 .name("lantern-web-request".into())
                                 .spawn(move || {
                                     let _ = serve(stream, peer, &sh, &tx, &*wake);
+                                    drop(place);
                                 });
                         }
                         Err(_) => std::thread::sleep(Duration::from_millis(15)),
@@ -166,11 +215,19 @@ struct Request {
 }
 
 fn read_request(stream: &mut TcpStream) -> Option<Request> {
-    stream.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
+    let until = Instant::now() + PATIENCE;
+    let mut read = |chunk: &mut [u8]| -> Option<usize> {
+        // Also ends a client that sends a byte now and then.
+        let left = until.checked_duration_since(Instant::now())?;
+        stream
+            .set_read_timeout(Some(left.max(Duration::from_millis(1))))
+            .ok()?;
+        stream.read(chunk).ok()
+    };
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     let head_end = loop {
-        let n = stream.read(&mut chunk).ok()?;
+        let n = read(&mut chunk)?;
         if n == 0 {
             return None;
         }
@@ -198,7 +255,7 @@ fn read_request(stream: &mut TcpStream) -> Option<Request> {
         .min(64 * 1024);
     let mut body = buf[head_end..].to_vec();
     while body.len() < len {
-        let n = stream.read(&mut chunk).ok()?;
+        let n = read(&mut chunk)?;
         if n == 0 {
             break;
         }
@@ -222,24 +279,34 @@ fn read_request(stream: &mut TcpStream) -> Option<Request> {
 
 /// `%20` and `+` in a query value.
 fn unescape(s: &str) -> String {
+    let hex = |b: Option<&u8>| b.and_then(|b| char::from(*b).to_digit(16));
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        match b[i] {
-            b'+' => out.push(b' '),
-            b'%' if i + 2 < b.len() => match u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                Ok(v) => {
-                    out.push(v);
-                    i += 2;
-                }
-                Err(_) => out.push(b'%'),
-            },
-            c => out.push(c),
+        match (b[i], hex(b.get(i + 1)), hex(b.get(i + 2))) {
+            (b'+', ..) => out.push(b' '),
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 2;
+            }
+            (c, ..) => out.push(c),
         }
         i += 1;
     }
     String::from_utf8_lossy(&out).to_string()
+}
+
+/// A button pressed on a page that is not Lantern's own (any web site open on a phone or
+/// computer in this network could send one). Browsers say where a page comes from; programs
+/// (Companion, curl) send no origin and are welcome.
+fn from_elsewhere(headers: &HashMap<String, String>) -> bool {
+    let Some(origin) = headers.get("origin") else {
+        return false;
+    };
+    let from = origin.split_once("://").map_or("", |(_, h)| h);
+    let host = headers.get("host").map_or("", String::as_str);
+    from.is_empty() || !from.eq_ignore_ascii_case(host)
 }
 
 fn respond(stream: &mut TcpStream, status: &str, kind: &str, body: &[u8]) -> std::io::Result<()> {
@@ -258,7 +325,12 @@ pub fn command_for(action: &str, body: &str) -> Option<Command> {
     Some(match action {
         "go" => Command::Go,
         "back" => Command::Back,
-        "blackout" => Command::Blackout(None),
+        // The page says which way: two phones pressing at once must not undo each other.
+        "blackout" => Command::Blackout(match body.trim() {
+            "1" => Some(true),
+            "0" => Some(false),
+            _ => None,
+        }),
         "reset" => Command::Reset,
         "video" => Command::Video(VideoCmd::Toggle),
         "timer" => Command::Stage(StageCmd::TimerToggle),
@@ -283,6 +355,7 @@ fn serve(
     wake: &(dyn Fn() + Send + Sync),
 ) -> std::io::Result<()> {
     let _ = stream.set_nonblocking(false);
+    let _ = stream.set_write_timeout(Some(PATIENCE));
     let Some(req) = read_request(&mut stream) else {
         return Ok(());
     };
@@ -326,6 +399,12 @@ fn serve(
         ok
     };
     if !pin_ok {
+        // Only a wrong one waits; a page asking for the first time gets its answer at once.
+        if req.headers.get("x-pin").is_some_and(|p| !p.is_empty()) || req.query.contains_key("pin")
+        {
+            let _one = WRONG.lock().unwrap_or_else(|e| e.into_inner());
+            std::thread::sleep(WRONG_PIN);
+        }
         return respond(&mut stream, "403 Forbidden", "text/plain", b"PIN");
     }
     match (req.method.as_str(), req.path.as_str()) {
@@ -356,6 +435,9 @@ fn serve(
                 }
             };
             respond(&mut stream, "200 OK", "image/jpeg", &jpeg)
+        }
+        ("POST", _) if from_elsewhere(&req.headers) => {
+            respond(&mut stream, "403 Forbidden", "text/plain", b"other page")
         }
         ("POST", p) => match p
             .strip_prefix("/api/")
@@ -415,9 +497,101 @@ mod tests {
     }
 
     #[test]
+    fn the_pin_holds_from_the_first_request_on() {
+        let (tx, rx) = channel();
+        let srv = Server::start(0, "4711", tx, || {}).unwrap();
+        assert_eq!(http(srv.port, "POST", "/api/go", "", "").0, 403);
+        let t = Instant::now();
+        assert_eq!(http(srv.port, "POST", "/api/go", "1234", "").0, 403);
+        assert!(t.elapsed() >= WRONG_PIN, "guessing takes time");
+        assert!(rx.try_recv().is_err());
+        assert_eq!(http(srv.port, "POST", "/api/go", "4711", "").0, 200);
+        assert_eq!(rx.try_recv().unwrap(), Command::Go);
+    }
+
+    #[test]
+    fn other_web_pages_cannot_press_buttons() {
+        let (tx, rx) = channel();
+        let srv = Server::start(0, "", tx, || {}).unwrap();
+        let post = |origin: &str| {
+            let mut s = TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
+            write!(
+                s,
+                "POST /api/go HTTP/1.1\r\nHost: 10.0.0.5:8090\r\nOrigin: {origin}\r\nContent-Length: 0\r\n\r\n"
+            )
+            .unwrap();
+            let mut out = String::new();
+            s.read_to_string(&mut out).unwrap();
+            out.split_whitespace().nth(1).unwrap().to_string()
+        };
+        assert_eq!(post("https://evil.example"), "403");
+        assert_eq!(post("null"), "403");
+        assert!(rx.try_recv().is_err());
+        assert_eq!(post("http://10.0.0.5:8090"), "200", "the page itself");
+        assert_eq!(rx.try_recv().unwrap(), Command::Go);
+    }
+
+    /// Connections that never send anything, or break off, must not keep the others out.
+    #[test]
+    fn idle_connections_do_not_block_the_remote() {
+        let (tx, rx) = channel();
+        let srv = Server::start(0, "", tx, || {}).unwrap();
+        let idle: Vec<TcpStream> = (0..MAX_PER_DEVICE + 5)
+            .map(|_| TcpStream::connect(("127.0.0.1", srv.port)).unwrap())
+            .collect();
+        std::thread::sleep(Duration::from_millis(600));
+        // At most that many are kept; the rest were closed again.
+        assert!(srv.shared.lock().unwrap().active.values().sum::<usize>() <= MAX_PER_DEVICE);
+        drop(idle);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(http(srv.port, "POST", "/api/go", "", "").0, 200);
+        assert_eq!(rx.try_recv().unwrap(), Command::Go);
+    }
+
+    #[test]
+    fn several_phones_at_once() {
+        let (tx, rx) = channel();
+        let srv = Server::start(0, "", tx, || {}).unwrap();
+        srv.set_state(r#"{"slide":3}"#.into());
+        let port = srv.port;
+        let phones: Vec<_> = (0..6)
+            .map(|_| {
+                std::thread::spawn(move || {
+                    for _ in 0..20 {
+                        assert_eq!(http(port, "GET", "/api/state", "", "").1, br#"{"slide":3}"#);
+                        assert_eq!(http(port, "POST", "/api/blackout", "", "1").0, 200);
+                    }
+                })
+            })
+            .collect();
+        for p in phones {
+            p.join().unwrap();
+        }
+        let all: Vec<Command> = rx.try_iter().collect();
+        assert_eq!(all.len(), 120);
+        assert!(all.iter().all(|c| *c == Command::Blackout(Some(true))));
+        assert_eq!(
+            command_for("blackout", "0"),
+            Some(Command::Blackout(Some(false)))
+        );
+        assert_eq!(command_for("blackout", ""), Some(Command::Blackout(None)));
+    }
+
+    #[test]
+    fn odd_characters_in_an_address_are_answered() {
+        let (tx, _rx) = channel();
+        let srv = Server::start(0, "", tx, || {}).unwrap();
+        for q in ["%", "%2", "%zz", "%é1", "%€", "é%c3%a9"] {
+            let (code, _) = http(srv.port, "GET", &format!("/api/state?x={q}"), "", "");
+            assert_eq!(code, 200, "{q}");
+        }
+        assert_eq!(unescape("a%20b+c%C3%A9"), "a b cé");
+    }
+
+    #[test]
     fn serves_the_page_state_pictures_and_commands() {
         let (tx, rx) = channel();
-        let srv = Server::start(0, tx, || {}).unwrap();
+        let srv = Server::start(0, "", tx, || {}).unwrap();
         let port = srv.port;
         let (code, page) = http(port, "GET", "/", "", "");
         assert_eq!(code, 200);
@@ -482,8 +656,8 @@ mod tests {
     #[test]
     fn a_taken_port_is_said() {
         let (tx, _rx) = channel();
-        let a = Server::start(0, tx.clone(), || {}).unwrap();
-        let e = Server::start(a.port, tx, || {}).err().unwrap();
+        let a = Server::start(0, "", tx.clone(), || {}).unwrap();
+        let e = Server::start(a.port, "", tx, || {}).err().unwrap();
         assert!(e.contains("taken"), "{e}");
     }
 

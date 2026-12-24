@@ -17,8 +17,9 @@ pub(in crate::app) struct StageRender {
     padded: u32,
     /// A read-back on its way: done when this says so.
     pending: Option<mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>>,
-    /// Pictures uploaded to this egui (by the address of their pixels).
-    pics: HashMap<usize, TextureHandle>,
+    /// Pictures uploaded to this egui. The pixels are kept with them: an address alone may
+    /// belong to another picture later.
+    pics: Vec<(Arc<Vec<u8>>, TextureHandle)>,
 }
 
 /// The pictures for one frame: now, next and the video over now.
@@ -64,25 +65,24 @@ impl StageRender {
             buffer,
             padded,
             pending: None,
-            pics: HashMap::new(),
+            pics: Vec::new(),
         }
     }
 
     fn texture_for(&mut self, img: &Image) -> TextureHandle {
-        let key = Arc::as_ptr(&img.rgba) as usize;
-        if let Some(t) = self.pics.get(&key) {
+        if let Some((_, t)) = self.pics.iter().find(|(p, _)| Arc::ptr_eq(p, &img.rgba)) {
             return t.clone();
         }
         // Old pictures go (the slides change, videos every frame).
         if self.pics.len() > 6 {
-            self.pics.clear();
+            drop(self.pics.remove(0));
         }
         let ci =
             egui::ColorImage::from_rgba_unmultiplied([img.w as usize, img.h as usize], &img.rgba);
         let t = self
             .ctx
             .load_texture("stage-pic", ci, egui::TextureOptions::LINEAR);
-        self.pics.insert(key, t.clone());
+        self.pics.push((img.rgba.clone(), t.clone()));
         t
     }
 
@@ -239,7 +239,9 @@ impl App {
     pub(in crate::app) fn update_stage_ndi(&mut self, frame: &eframe::Frame) {
         let cfg = self.show.stage.clone();
         if !cfg.ndi {
-            self.stage_out.sender = None;
+            if let Some(s) = self.stage_out.sender.take() {
+                self.stage_out.closing = s.close();
+            }
             self.stage_out.render = None;
             self.stage_out.error = None;
             return;
@@ -258,8 +260,11 @@ impl App {
             .as_ref()
             .is_some_and(|s| s.name == name && s.size == size);
         if !fresh {
-            self.stage_out.sender = None;
-            match ndi::FrameSender::start(&name, size.0, size.1, fps) {
+            if let Some(s) = self.stage_out.sender.take() {
+                self.stage_out.closing = s.close();
+            }
+            let before = self.stage_out.closing.take();
+            match ndi::FrameSender::start(&name, size.0, size.1, fps, before) {
                 Ok(s) => {
                     self.stage_out.sender = Some(s);
                     self.stage_out.error = None;
@@ -269,6 +274,14 @@ impl App {
                     return;
                 }
             }
+        }
+        if self
+            .stage_out
+            .sender
+            .as_ref()
+            .is_some_and(ndi::FrameSender::failed)
+        {
+            self.stage_out.error = Some(format!("NDI could not make the source \"{name}\"."));
         }
         let Some(rs) = frame.wgpu_render_state() else {
             return;
@@ -315,6 +328,7 @@ impl App {
 #[derive(Default)]
 pub(in crate::app) struct StageOut {
     pub sender: Option<ndi::FrameSender>,
+    closing: Option<ndi::Closing>,
     pub render: Option<StageRender>,
     pub error: Option<String>,
     at: Option<Instant>,

@@ -27,7 +27,7 @@ impl App {
     fn test_info_display(&self) -> Info {
         let (w, h) = self.output_size();
         let o = &self.show.output;
-        let output = match o.display.map(|d| (d, self.displays.get(d))) {
+        let output = match o.display.map(|d| (d, self.display(d))) {
             Some((d, Some(x))) => format!("Display {} · {}", d + 1, x.name),
             Some((d, None)) => format!("Display {} (not connected)", d + 1),
             None if o.ndi => format!("NDI · {} (no display output)", self.ndi_name()),

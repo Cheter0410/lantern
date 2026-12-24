@@ -335,6 +335,12 @@ impl Show {
     }
 
     pub fn save(&self, file: &Path) -> Result<(), String> {
+        let text = self.text(file)?;
+        write_atomic(file, text.as_bytes()).map_err(|e| format!("{}: {e}", file.display()))
+    }
+
+    /// What goes into `file` (a presentation next to it is named without its folder).
+    pub fn text(&self, file: &Path) -> Result<String, String> {
         let mut s = self.clone();
         if let (Some(dir), Ok(rel)) = (
             file.parent(),
@@ -345,40 +351,100 @@ impl Show {
                 s.presentation = rel.to_path_buf();
             }
         }
-        let text = serde_json::to_string_pretty(&s).map_err(|e| e.to_string())?;
-        write_atomic(file, text.as_bytes()).map_err(|e| format!("{}: {e}", file.display()))
+        serde_json::to_string_pretty(&s).map_err(|e| e.to_string())
     }
 
     /// Line the slide settings up with the slides of the (possibly edited)
-    /// presentation: same position and title first, else the same title.
-    pub fn match_slides(&mut self, slides: &[SlideInfo]) {
+    /// presentation. Returns for each slide which one it was before.
+    pub fn match_slides(&mut self, slides: &[SlideInfo]) -> Vec<Option<usize>> {
         let old = std::mem::take(&mut self.slides);
-        let mut used = vec![false; old.len()];
-        for (i, s) in slides.iter().enumerate() {
-            let pick = if old
-                .get(i)
-                .is_some_and(|o| o.title == s.title || o.title.is_empty())
-            {
-                Some(i)
-            } else {
-                old.iter()
-                    .enumerate()
-                    .position(|(j, o)| !used[j] && !s.title.is_empty() && o.title == s.title)
-            };
-            let mut cfg = match pick {
-                Some(j) if !used[j] => {
-                    used[j] = true;
-                    old[j].clone()
-                }
-                _ => SlideCfg::default(),
-            };
-            cfg.title = s.title.clone();
-            self.slides.push(cfg);
-        }
+        let was: Vec<&str> = old.iter().map(|s| s.title.as_str()).collect();
+        let now: Vec<&str> = slides.iter().map(|s| s.title.as_str()).collect();
+        let from = align(&was, &now);
+        self.slides = slides
+            .iter()
+            .zip(&from)
+            .map(|(s, j)| SlideCfg {
+                title: s.title.clone(),
+                ..j.and_then(|j| old.get(j)).cloned().unwrap_or_default()
+            })
+            .collect();
+        from
     }
 }
 
-/// `HH:MM:SS:FF` (also `HH:MM:SS.FF`, `MM:SS:FF`) to seconds.
+/// For each title in `now`, which one of `was` it is: the longest run of the same titles in
+/// the same order; then moved slides (the same title elsewhere); then, where as many slides
+/// lie between two known ones as before, slides that only got another title.
+fn align(was: &[&str], now: &[&str]) -> Vec<Option<usize>> {
+    let (n, m) = (was.len(), now.len());
+    let mut from: Vec<Option<usize>> = vec![None; m];
+    // Longest common subsequence; slides without a title count less than those with one.
+    let mut best = vec![0u32; (n + 1) * (m + 1)];
+    let at = |i: usize, j: usize| i * (m + 1) + j;
+    let worth = |i: usize, j: usize| match (was[i] == now[j], was[i].is_empty()) {
+        (false, _) => 0,
+        (true, true) => 1,
+        (true, false) => 4,
+    };
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            let w = worth(i, j);
+            let both = if w > 0 { w + best[at(i + 1, j + 1)] } else { 0 };
+            best[at(i, j)] = both.max(best[at(i + 1, j)]).max(best[at(i, j + 1)]);
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        let w = worth(i, j);
+        if w > 0 && best[at(i, j)] == w + best[at(i + 1, j + 1)] {
+            from[j] = Some(i);
+            i += 1;
+            j += 1;
+        } else if best[at(i + 1, j)] >= best[at(i, j + 1)] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    let mut used = vec![false; n];
+    for i in from.iter().flatten() {
+        used[*i] = true;
+    }
+    // Moved.
+    for j in 0..m {
+        if from[j].is_none() && !now[j].is_empty() {
+            if let Some(i) = (0..n).find(|i| !used[*i] && was[*i] == now[j]) {
+                used[i] = true;
+                from[j] = Some(i);
+            }
+        }
+    }
+    // Another title: gaps with as many slides as before, or that had no titles yet.
+    let mut j = 0;
+    while j < m {
+        if from[j].is_some() {
+            j += 1;
+            continue;
+        }
+        let end = (j..m).find(|k| from[*k].is_some()).unwrap_or(m);
+        let first = if j == 0 {
+            0
+        } else {
+            from[j - 1].map_or(0, |i| i + 1)
+        };
+        let gap: Vec<usize> = (first..n).take_while(|i| !used[*i]).collect();
+        if gap.len() == end - j || gap.iter().all(|i| was[*i].is_empty()) {
+            for (k, i) in (j..end).zip(gap) {
+                used[i] = true;
+                from[k] = Some(i);
+            }
+        }
+        j = end;
+    }
+    from
+}
+
 /// Write `data` to `path` so that a crash or power cut leaves either the old
 /// file or the new one, never a cut-off one: a temporary file next to it,
 /// flushed to disk, then renamed over it.
@@ -404,11 +470,12 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// `HH:MM:SS:FF` (also `HH:MM:SS.FF`, `MM:SS:FF`) to seconds.
 pub fn parse_tc(s: &str, fps: f64) -> Option<f64> {
     let parts: Vec<f64> = s
         .trim()
         .split([':', '.', ';'])
-        .map(|p| p.trim().parse::<f64>().ok())
+        .map(|p| p.trim().parse::<u16>().ok().map(f64::from))
         .collect::<Option<_>>()?;
     let (h, m, sec, f) = match parts.as_slice() {
         [h, m, s, f] => (*h, *m, *s, *f),
@@ -435,6 +502,10 @@ pub fn format_tc(secs: f64, fps: f64) -> String {
     )
 }
 
+/// Smaller steps back than this are no jump: the reading runs on by itself between two
+/// frames and is put right by the next one, and falls back a little when the timecode stops.
+const JITTER: f64 = 0.5;
+
 /// Follows the timecode: which slide its keyframes call for.
 #[derive(Default, Debug)]
 pub struct Chase {
@@ -451,6 +522,9 @@ impl Chase {
     /// on the first reading) the latest keyframe before the timecode.
     /// Slides shown with GO in between stay until the next keyframe.
     pub fn update(&mut self, now: f64, keys: &[(usize, f64)]) -> Option<usize> {
+        if self.last.is_some_and(|p| now < p && p - now < JITTER) {
+            return None;
+        }
         let prev = self.last.replace(now);
         let latest_before = |t: f64| {
             keys.iter()
@@ -652,6 +726,92 @@ mod tests {
         show.match_slides(&[info("A"), info("New"), info("B")]);
         assert_eq!(show.slides[2].trigger, Trigger::Timecode);
         assert_eq!(show.slides[1].trigger, Trigger::Go);
+    }
+
+    #[test]
+    fn chase_does_not_take_jitter_for_a_jump_back() {
+        let keys = [(0, 10.0), (2, 20.0)];
+        let mut c = Chase::default();
+        assert_eq!(c.update(20.5, &keys), Some(2));
+        // The reading runs on between two frames and is put right by the next one, and falls
+        // back a little when the timecode stops: a slide sent with GO meanwhile stays.
+        assert_eq!(c.update(20.497, &keys), None);
+        assert_eq!(c.update(20.3, &keys), None);
+        assert_eq!(c.update(20.52, &keys), None);
+        // Over a keyframe: it does not come twice.
+        let mut c = Chase::default();
+        c.update(19.9, &keys);
+        assert_eq!(c.update(20.01, &keys), Some(2));
+        assert_eq!(c.update(19.99, &keys), None);
+        assert_eq!(c.update(20.02, &keys), None);
+        // A real jump back still locates.
+        assert_eq!(c.update(15.0, &keys), Some(0));
+    }
+
+    fn titled(t: &str) -> SlideInfo {
+        SlideInfo {
+            number: 1,
+            title: t.into(),
+            notes: String::new(),
+            hidden: false,
+            transition: Transition::Cut,
+            video: None,
+            builds: Vec::new(),
+        }
+    }
+
+    /// Slides with these titles, each with its own timecode; then the presentation is edited.
+    /// Says which old slide's settings each slide has now.
+    fn follow(before: &[&str], after: &[&str]) -> Vec<Option<usize>> {
+        let list = |t: &[&str]| t.iter().map(|t| titled(t)).collect::<Vec<_>>();
+        let mut show = Show::default();
+        show.match_slides(&list(before));
+        for (i, s) in show.slides.iter_mut().enumerate() {
+            s.tc = i.to_string();
+        }
+        show.match_slides(&list(after));
+        show.slides.iter().map(|s| s.tc.parse().ok()).collect()
+    }
+
+    #[test]
+    fn slide_settings_follow_slides_with_the_same_title() {
+        // One of three "Agenda" slides deleted: the settings after it do not slip.
+        assert_eq!(
+            follow(
+                &["A", "Agenda", "B", "Agenda", "C"],
+                &["A", "B", "Agenda", "C"]
+            ),
+            [Some(0), Some(2), Some(3), Some(4)]
+        );
+        // A slide put in front of slides without a title.
+        assert_eq!(
+            follow(&["A", "", "B", ""], &["New", "A", "", "B", ""]),
+            [None, Some(0), Some(1), Some(2), Some(3)]
+        );
+        // Another title: still the same slide.
+        assert_eq!(
+            follow(&["A", "B", "C"], &["A", "B2", "C"]),
+            [Some(0), Some(1), Some(2)]
+        );
+        // Moved.
+        assert_eq!(
+            follow(&["A", "B", "C"], &["C", "A", "B"]),
+            [Some(2), Some(0), Some(1)]
+        );
+    }
+
+    #[test]
+    fn nonsense_in_a_timecode_field_is_no_timecode() {
+        for t in [
+            "-1:00:00:00",
+            "nan:0:0:0",
+            "1:5:00.x",
+            "inf:0:0:0",
+            "0:0:0:-3",
+            "0:1:2e1:0",
+        ] {
+            assert_eq!(parse_tc(t, 25.0), None, "{t}");
+        }
     }
 
     #[test]

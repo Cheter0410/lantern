@@ -50,9 +50,12 @@ impl App {
         let facts = Facts {
             display: o.display,
             displays: self.displays.len(),
+            gone: (0..self.displays.len())
+                .filter(|d| self.display(*d).is_none())
+                .collect(),
             display_is_here: o
                 .display
-                .and_then(|d| self.displays.get(d))
+                .and_then(|d| self.display(d))
                 .is_some_and(|d| d.here),
             more: o.displays().into_iter().skip(1).collect(),
             here: self.displays.iter().position(|d| d.here),
@@ -102,7 +105,7 @@ impl App {
         crate::suite_status::set(crate::suite_status::State {
             show: Some(self.show_name()).filter(|n| !n.is_empty()),
             live: self.live(),
-            unsaved: self.saved.as_ref().is_some_and(|s| *s != self.show),
+            unsaved: self.save_again.is_some(),
             errors: of(Level::Error)
                 .chain(self.load_error.clone())
                 .chain(videos)

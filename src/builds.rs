@@ -457,7 +457,10 @@ pub fn expand(pptx: &Path, to: &Path) -> Result<Vec<usize>, String> {
             continue;
         };
         let doc = roxmltree::Document::parse(&xml).map_err(|e| format!("{part}: {e}"))?;
-        let hidden = doc.root_element().attribute("show") == Some("0");
+        let hidden = doc
+            .root_element()
+            .attribute("show")
+            .is_some_and(|v| matches!(v, "0" | "false"));
         let b = parse(&doc);
         if hidden || b.steps() == 0 {
             steps.push(0);

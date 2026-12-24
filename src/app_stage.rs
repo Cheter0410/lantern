@@ -95,10 +95,9 @@ impl App {
             StageCmd::TimerPause => s.timer.pause(),
             StageCmd::TimerToggle => s.timer.toggle(),
             StageCmd::TimerReset(m) => {
-                if let Some(m) = m {
-                    self.show.stage.timer_minutes = m.clamp(1, 600);
-                }
-                s.timer.reset(m.unwrap_or(minutes));
+                let m = m.map_or(minutes, |m| m.clamp(1, 600));
+                self.show.stage.timer_minutes = m;
+                s.timer.reset(m);
             }
         }
     }
@@ -222,7 +221,8 @@ impl App {
             self.stage.started = None;
             return;
         };
-        let Some(d) = self.displays.get(m).cloned() else {
+        let Some(d) = self.display(m).cloned() else {
+            self.stage.started = None;
             return;
         };
         let since = *self.stage.started.get_or_insert_with(Instant::now);
@@ -242,7 +242,7 @@ impl App {
                 .with_inner_size([d.size[0] / zoom, d.size[1] / zoom])
                 .with_window_level(egui::WindowLevel::AlwaysOnTop);
         } else {
-            b = b.with_fullscreen(true).with_monitor(m);
+            b = b.with_fullscreen(true).with_monitor(d.system.unwrap_or(m));
         }
         let scene = self.stage_scene();
         let mut closed = false;
@@ -360,6 +360,9 @@ impl App {
         let label = |d: Option<usize>, ds: &[Disp]| match d {
             None => "Off".to_string(),
             Some(i) => match ds.get(i) {
+                Some(x) if x.system.is_none() => {
+                    format!("{} – {} (not connected)", i + 1, x.name)
+                }
                 Some(x) => format!("{} – {} ({}×{})", i + 1, x.name, x.px[0], x.px[1]),
                 None => format!("{} (not connected)", i + 1),
             },

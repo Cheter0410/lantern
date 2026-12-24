@@ -49,6 +49,11 @@ fn probe(d: &cpal::Device) -> Probe {
 
 /// Every device of the default host with what it offers, first of each name.
 fn all() -> Vec<(String, cpal::Device, Probe)> {
+    // Asking a device can light the microphone indicator: only the test made for it does.
+    #[cfg(test)]
+    if !tests::REAL.load(std::sync::atomic::Ordering::Relaxed) {
+        return Vec::new();
+    }
     let Ok(devices) = cpal::default_host().devices() else {
         return Vec::new();
     };
@@ -92,11 +97,15 @@ pub fn inputs() -> Vec<(String, cpal::Device)> {
 
 #[cfg(test)]
 mod tests {
+    pub(super) static REAL: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+
     /// Real devices: `cargo test devprobe -- --ignored --nocapture`. The first
     /// list reads every device, the next ones only the names.
     #[test]
     #[ignore]
     fn later_lists_only_read_names() {
+        REAL.store(true, std::sync::atomic::Ordering::Relaxed);
         for round in 0..3 {
             let t = std::time::Instant::now();
             let (o, i) = (super::outputs().len(), super::inputs().len());
