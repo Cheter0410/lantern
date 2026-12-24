@@ -1327,7 +1327,7 @@ fn drawn(h: &Harness<'static, App>, scale: f32) -> Vec<(String, egui::Rect, bool
 
 /// The start screen and a show in Edit and Live at the minimum size, 1280×720, 1920×1080 and
 /// 2560×1440, each at 100, 150 and 200 % display scaling: nothing cut off, no texts on each other.
-/// Slow (about two hours): `cargo test -- --ignored every_size`.
+/// About 20 seconds: `cargo test -- --ignored every_size`.
 #[test]
 #[ignore]
 fn every_size_and_scaling_fits() {

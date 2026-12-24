@@ -1,5 +1,56 @@
 # Changelog
 
+## 1.3.0
+
+**New look**
+
+- Buttons have a coloured block with a drawn symbol on the left and the word beside it, the same in every
+  suite app. Amber is Lantern's colour: what is chosen, in focus or the main thing to do. Warnings are
+  yellow with a triangle and a word, so the two cannot be mixed up. Edit is amber instead of blue; blue only
+  means "on air".
+- The settings have their pages in a list on the left. In a narrow window the top bar shows the symbols
+  alone, and a long file name gives way instead of the buttons; the log takes the slide list's place there.
+- The slide on air and the next one also say so in the slide list. The log shows what kind of entry each
+  line is by a symbol.
+- Web remote and stage page in the same design. On a phone GO+, GO−, Blackout and the video button stay at
+  the bottom, in reach of the thumb; "Reset the show" is under "More" and asks first.
+
+**Fixed: during the show**
+
+- The window, the slides and the web remote no longer freeze when the computer's sound system stalls, as it
+  can when an audio interface is unplugged and comes back. The videos play on, without sound here until the
+  device answers; the settings say "Opening …" meanwhile. The same for the audio input of LTC timecode.
+- Dragging the length of the sound fade no longer opens the audio device again and again.
+- The show goes on when the Lantern window is minimised or covered: GO, timecode, OSC, the web remote and
+  the outputs no longer wait for the window to be drawn.
+- The output holds the slide on air until the next one is drawn, also after a long jump. It used to show
+  black or a blurry small picture for a moment. A page that cannot be drawn is reported.
+- A small step back in the timecode (jitter) is no longer taken for a jump back to the slide before.
+- Holding a key down is one GO, and shortcuts with Ctrl, Cmd or Alt no longer move the show.
+- `/lantern/slide` with a slide that does not exist changes nothing and says so.
+- A display that is unplugged keeps its number, so the others do not move to the wrong projector.
+- NDI above 60 frames/s no longer starts its source again and again; it is sent with 60 at most.
+- Timecode comes back by itself after its audio or MIDI input was unplugged. The OSC and web ports are tried
+  again when they were taken at the start.
+
+**Fixed: files**
+
+- A damaged show file is kept as `<name>.damaged.lantern` instead of being written over.
+- Slide settings follow their slides when slides with the same title were moved, added or removed.
+- Saving works on a thread of its own and not with every step of a drag: a slow disk no longer holds up
+  the show.
+- A presentation that does not open leaves nothing of the one before in the window.
+- PowerPoint: hidden slides are recognised in both spellings, linked videos are found when their address has
+  special characters, and a video off the slide no longer shows up at the edge.
+
+**Fixed: web remote**
+
+- A PIN counts from the very first request, guessing it is slow, and other web pages in the same browser
+  cannot press the buttons.
+- Phones that stay connected without asking for anything no longer keep the others out.
+- The page notices a lost connection within seconds, asks again for a picture that did not come, and
+  says when a PIN was wrong. Blackout sets on or off instead of toggling, so a double tap does no harm.
+
 ## 1.2.0
 
 - Tells Pulse how it is doing: the open show, whether it runs live, and what does not work right now, such as

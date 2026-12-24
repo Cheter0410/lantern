@@ -7,7 +7,7 @@ in PowerPoint, Keynote or LibreOffice. Written in Rust (egui), for macOS, Window
 - **PowerPoint as it looks:** LibreOffice turns the file into a PDF once (cached by file content),
   Lantern renders every slide in the output resolution. Also `.ppt`, `.odp`, `.key` and plain PDFs
   (those without LibreOffice). If LibreOffice is missing, Lantern installs it with one click.
-- **Live layout:** slide list with thumbnails, LIVE and NEXT, big GO+ and GO− (one slide back), blackout and reset (set apart on the right, in red and amber; on a row of their own in narrow windows), speaker
+- **Live layout:** slide list with thumbnails, *On air* and *Next*, big GO+ and GO− (one slide back), blackout and reset (set apart on the right, blackout in red; on a row of their own in narrow windows), speaker
   notes, time on the slide, clock and timecode.
 - **Builds:** shapes and bullet points that come with a click in PowerPoint come with GO, step by
   step (with a short fade), before the next slide.
@@ -30,7 +30,8 @@ in PowerPoint, Keynote or LibreOffice. Written in Rust (egui), for macOS, Window
   opens in any browser at `http://lantern.local:<port>/stage`, e.g. on an iPad (a few KB/s).
 - **Web remote:** a page for a phone or tablet in the same network (Settings › Network, with a QR
   code): GO+, GO−, Blackout, the slide now and next, notes, video play / pause, the countdown and
-  stage messages; optional PIN. Lantern announces itself as `lantern.local` (mDNS). On a computer
+  stage messages; optional PIN. The page says when it has lost Lantern, and other web pages cannot
+  press its buttons. Lantern announces itself as `lantern.local` (mDNS). On a computer
   the page fits the window without scrolling.
 - **Show log:** every cue with time of day, timecode and how it came (GO, timecode, OSC, web
   remote), blackout, videos, stage messages, problems and when they were fixed, and notes typed in
@@ -58,6 +59,8 @@ in PowerPoint, Keynote or LibreOffice. Written in Rust (egui), for macOS, Window
   with all its settings. *Shows* in the top bar goes back to the start screen.
 - A changed presentation is noticed and can be reloaded without losing the slide settings. A
   presentation opened on its own still keeps its settings next to it (`talk.pptx` → `talk.lantern`).
+  Slide settings follow their slides when some were added, removed or moved. A damaged show file is
+  kept as `talk.damaged.lantern`, and Lantern says so.
 
 Keys: Space, →, ↓, Page Down, Enter, N = GO+ · ←, ↑, Page Up, Backspace, P = GO− · B or . = blackout · K = play / pause the video ·
 Home = first slide · Esc = close the slide settings · Ctrl/⌘+O = open · Ctrl/⌘+R = read the file again ·
