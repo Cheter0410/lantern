@@ -69,7 +69,7 @@ impl App {
                 .iter()
                 .any(|s| s.trigger == Trigger::Timecode),
             audio_enabled: self.show.audio.enabled,
-            audio_ok: self.audio.ok,
+            audio_ok: self.audio.ok || self.audio.is_opening(),
             audio_disconnected: self.audio.disconnected,
             audio_status: self.audio.status.clone(),
             sound_in_show: self

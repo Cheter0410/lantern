@@ -189,9 +189,9 @@ pub struct App {
     prev_video: Option<video::Overlay>,
     /// Videos whose sound is fading out.
     fading: Vec<media::Playing>,
-    audio_devices: Vec<String>,
     audio_devices_at: Instant,
-    audio_caps: Option<audio::Caps>,
+    /// Another device was chosen: see whether it has the channels when its answer comes.
+    audio_check: bool,
     /// MIDI inputs (for MTC), looked up every few seconds while shown.
     midi_ports: Vec<String>,
     midi_ports_at: Instant,
@@ -272,9 +272,8 @@ impl App {
             video: None,
             prev_video: None,
             fading: Vec::new(),
-            audio_devices: Vec::new(),
             audio_devices_at: Instant::now() - Duration::from_secs(10),
-            audio_caps: None,
+            audio_check: false,
             midi_ports: Vec::new(),
             midi_ports_at: Instant::now() - Duration::from_secs(10),
             test: testpic::TestPicture::default(),
@@ -2283,6 +2282,10 @@ impl App {
                 );
             }
             TcSource::Ltc => {
+                if self.audio_devices_at.elapsed() > Duration::from_secs(3) {
+                    self.audio_devices_at = Instant::now();
+                    self.audio.look(&self.show.audio.device);
+                }
                 egui::Grid::new("ltc")
                     .num_columns(2)
                     .spacing([14.0, 10.0])
@@ -2298,7 +2301,7 @@ impl App {
                             .selected_text(shown)
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(&mut t.ltc_device, String::new(), "Default");
-                                for d in timecode::audio_inputs() {
+                                for d in &self.audio.lists().inputs {
                                     ui.selectable_value(&mut t.ltc_device, d.clone(), d);
                                 }
                             });

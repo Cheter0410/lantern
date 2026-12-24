@@ -1600,6 +1600,31 @@ fn the_show_goes_on_while_the_window_is_hidden() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The sound system stopped answering (an interface unplugged and plugged in again): the whole
+/// window stood still with it, slides and remote control too.
+#[test]
+fn a_stuck_sound_system_does_not_stop_the_show() {
+    let dir = temp_dir("stuck-sound");
+    let mut h = show_of(&dir, 3);
+    h.state_mut().audio = crate::audio::tests::Slow(None).output();
+    h.state_mut().settings_open = true;
+    h.state_mut().settings_tab = super::SettingsTab::Audio;
+    let t = Instant::now();
+    h.run_steps(5);
+    h.get_by_label("Test tone").click();
+    h.get_by_label("Open again").click();
+    h.run_steps(3);
+    h.state_mut().command(crate::osc::Command::Go);
+    h.state_mut().command(crate::osc::Command::Go);
+    h.run_steps(3);
+    assert_eq!(h.state().player.current, Some(1));
+    assert!(t.elapsed() < Duration::from_secs(10));
+    let t = Instant::now();
+    drop(h);
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Closing: how long each part takes (it once took minutes in tests).
 #[test]
 fn closing_is_quick() {

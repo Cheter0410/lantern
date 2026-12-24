@@ -251,7 +251,7 @@ impl Playing {
                 .map_err(|e| format!("FFmpeg could not be started: {e}"))?;
             let mut out = ac.stdout.take().ok_or("FFmpeg: no output")?;
             children.push(ac);
-            let v = Voice::new(s.gain);
+            let v = Voice::new(s.gain, rate);
             let v2 = v.clone();
             std::thread::Builder::new()
                 .name("lantern-video-sound".into())

@@ -45,11 +45,48 @@ const SILENT: Duration = Duration::from_secs(3);
 /// How often the MIDI input is looked for in the list.
 const LOOK: Duration = Duration::from_secs(2);
 
+/// An audio input while it is wanted. Opening, holding and closing it is the business of a thread
+/// of its own: the sound system may take long or never answer.
+struct Ltc {
+    /// Dropped: the thread closes the input and ends.
+    _keep: std::sync::mpsc::Sender<()>,
+    /// How opening went, once it is known.
+    opened: std::sync::mpsc::Receiver<Result<String, String>>,
+    is_open: bool,
+}
+
+type OpenInput = Box<dyn FnOnce() -> Result<(Box<dyn std::any::Any>, String), String> + Send>;
+
+fn open_on_a_thread(open: OpenInput) -> Result<Ltc, String> {
+    use std::sync::mpsc::channel;
+    let (keep, kept) = channel::<()>();
+    let (tell, opened) = channel();
+    std::thread::Builder::new()
+        .name("lantern-ltc".into())
+        .spawn(move || match open() {
+            Ok((stream, text)) => {
+                let _ = tell.send(Ok(text));
+                // Until nobody wants it any more.
+                let _ = kept.recv();
+                drop(stream);
+            }
+            Err(e) => {
+                let _ = tell.send(Err(e));
+            }
+        })
+        .map_err(|e| format!("Audio input: {e}"))?;
+    Ok(Ltc {
+        _keep: keep,
+        opened,
+        is_open: false,
+    })
+}
+
 pub struct Input {
     cfg: TcSettings,
     latest: Arc<Mutex<Latest>>,
     status: Arc<Mutex<String>>,
-    _stream: Option<cpal::Stream>,
+    ltc: Option<Ltc>,
     rtp: Option<sm_rtpmidi::Session>,
     midi: Option<midir::MidiInputConnection<()>>,
     level: Arc<Mutex<f32>>,
@@ -70,7 +107,7 @@ impl Default for Input {
             cfg: TcSettings::default(),
             latest: Arc::default(),
             status: Arc::new(Mutex::new("Off".into())),
-            _stream: None,
+            ltc: None,
             rtp: None,
             midi: None,
             level: Arc::default(),
@@ -167,9 +204,26 @@ impl Input {
     /// is back.
     fn watch(&mut self) {
         let quiet = self.heard.lock().map(|t| t.elapsed()).unwrap_or_default();
-        if self._stream.is_some() && (self.broken.load(Ordering::Relaxed) || quiet > SILENT) {
-            self._stream = None;
-            self.lost("The audio input");
+        if let Some(l) = self.ltc.as_mut() {
+            match l.opened.try_recv() {
+                Ok(Ok(text)) => {
+                    l.is_open = true;
+                    if let Ok(mut h) = self.heard.lock() {
+                        *h = Instant::now();
+                    }
+                    self.set_status(text);
+                }
+                Ok(Err(e)) => {
+                    self.ltc = None;
+                    self.retry_at = Some(Instant::now() + Duration::from_secs(2));
+                    self.set_status(e);
+                }
+                Err(_) if l.is_open && (self.broken.load(Ordering::Relaxed) || quiet > SILENT) => {
+                    self.ltc = None;
+                    self.lost("The audio input");
+                }
+                Err(_) => {}
+            }
         }
         if self.midi.is_some() && self.looked.elapsed() > LOOK {
             self.looked = Instant::now();
@@ -200,7 +254,7 @@ impl Input {
     /// Follow the settings (restarts the input when they changed).
     pub fn apply(&mut self, cfg: &TcSettings) {
         self.watch();
-        let running = self._stream.is_some()
+        let running = self.ltc.is_some()
             || self.rtp.is_some()
             || self.midi.is_some()
             || cfg.source == TcSource::Off;
@@ -214,7 +268,7 @@ impl Input {
         if let Some(c) = self.midi.take() {
             c.close();
         }
-        self._stream = None;
+        self.ltc = None;
         // The same input again after a drop-out: where the timecode stood stays to be seen.
         if *cfg != self.cfg {
             if let Ok(mut l) = self.latest.lock() {
@@ -339,114 +393,165 @@ impl Input {
         if cfg!(test) {
             return Err("No audio input in tests".into());
         }
-        let host = cpal::default_host();
-        let dev = if self.cfg.ltc_device.is_empty() {
-            host.default_input_device()
-        } else {
-            crate::devprobe::inputs()
-                .into_iter()
-                .find(|(n, _)| *n == self.cfg.ltc_device)
-                .map(|(_, d)| d)
-        }
-        .ok_or("Audio input not found")?;
-        let name = dev.name().unwrap_or_default();
-        let config = dev
-            .default_input_config()
-            .map_err(|e| format!("{name}: {e}"))?;
-        let channels = usize::from(config.channels());
-        let ch = usize::from(self.cfg.ltc_channel).min(channels.saturating_sub(1));
-        let rate = config.sample_rate().0;
-        let latest = self.latest.clone();
-        let level = self.level.clone();
-        let mut decoder = LtcDecoder::new(rate);
-        let mut mono: Vec<f32> = Vec::new();
-        let mut frames = Vec::new();
-        let mut peak_at = Instant::now();
-        let mut peak = 0.0f32;
-        self.broken.store(false, Ordering::Relaxed);
-        if let Ok(mut h) = self.heard.lock() {
+        // Fresh ones: an input still closing must not write into the new one's.
+        self.latest = Arc::new(Mutex::new(
+            self.latest.lock().map(|l| *l).unwrap_or_default(),
+        ));
+        self.level = Arc::default();
+        self.broken = Arc::default();
+        self.heard = Arc::new(Mutex::new(Instant::now()));
+        let to = LtcTo {
+            latest: self.latest.clone(),
+            level: self.level.clone(),
+            heard: self.heard.clone(),
+            broken: self.broken.clone(),
+        };
+        let (device, channel) = (self.cfg.ltc_device.clone(), self.cfg.ltc_channel);
+        self.ltc = Some(open_on_a_thread(Box::new(move || {
+            let (stream, text) = open_ltc(&device, channel, to)?;
+            Ok((Box::new(stream), text))
+        }))?);
+        Ok("Opening the audio input …".into())
+    }
+}
+
+/// Where an LTC input writes to.
+struct LtcTo {
+    latest: Arc<Mutex<Latest>>,
+    level: Arc<Mutex<f32>>,
+    heard: Arc<Mutex<Instant>>,
+    broken: Arc<AtomicBool>,
+}
+
+/// Opens an audio input and decodes the LTC on one of its channels.
+fn open_ltc(device: &str, channel: u16, to: LtcTo) -> Result<(cpal::Stream, String), String> {
+    let host = cpal::default_host();
+    let dev = if device.is_empty() {
+        host.default_input_device()
+    } else {
+        crate::devprobe::inputs()
+            .into_iter()
+            .find(|(n, _)| n == device)
+            .map(|(_, d)| d)
+    }
+    .ok_or("Audio input not found")?;
+    let name = dev.name().unwrap_or_default();
+    let config = dev
+        .default_input_config()
+        .map_err(|e| format!("{name}: {e}"))?;
+    let channels = usize::from(config.channels());
+    let ch = usize::from(channel).min(channels.saturating_sub(1));
+    let rate = config.sample_rate().0;
+    let LtcTo {
+        latest,
+        level,
+        heard,
+        broken,
+    } = to;
+    let mut decoder = LtcDecoder::new(rate);
+    let mut mono: Vec<f32> = Vec::new();
+    let mut frames = Vec::new();
+    let mut peak_at = Instant::now();
+    let mut peak = 0.0f32;
+    let mut feed = move |samples: &mut dyn Iterator<Item = f32>| {
+        if let Ok(mut h) = heard.lock() {
             *h = Instant::now();
         }
-        let heard = self.heard.clone();
-        let mut feed = move |samples: &mut dyn Iterator<Item = f32>| {
-            if let Ok(mut h) = heard.lock() {
-                *h = Instant::now();
+        mono.clear();
+        mono.extend(samples.skip(ch).step_by(channels.max(1)));
+        peak = mono.iter().fold(peak, |p, s| p.max(s.abs()));
+        if peak_at.elapsed() > Duration::from_millis(100) {
+            if let Ok(mut l) = level.lock() {
+                *l = peak;
             }
-            mono.clear();
-            mono.extend(samples.skip(ch).step_by(channels.max(1)));
-            peak = mono.iter().fold(peak, |p, s| p.max(s.abs()));
-            if peak_at.elapsed() > Duration::from_millis(100) {
-                if let Ok(mut l) = level.lock() {
-                    *l = peak;
-                }
-                peak = 0.0;
-                peak_at = Instant::now();
-            }
-            frames.clear();
-            decoder.push(&mono, &mut frames);
-            if let Some(f) = frames.last() {
-                if let Ok(mut l) = latest.lock() {
-                    l.max_ff = l.max_ff.max(f.timecode.frames);
-                    let fps: f64 = match l.max_ff {
-                        0..=23 => 24.0,
-                        24 => 25.0,
-                        _ if f.drop_frame => 29.97,
-                        _ => 30.0,
-                    };
-                    // The frame just decoded ended now: the next one begins.
-                    l.secs = tc_secs(f.timecode, fps.round()) + 1.0 / fps;
-                    l.at = Some(Instant::now());
-                    l.fps = fps;
-                    l.running = !f.reverse;
-                }
-            }
-        };
-        let broken = self.broken.clone();
-        let err = move |e: cpal::StreamError| {
-            eprintln!("LTC input: {e}");
-            broken.store(true, Ordering::Relaxed);
-        };
-        let cfg: cpal::StreamConfig = config.clone().into();
-        let stream = match config.sample_format() {
-            cpal::SampleFormat::F32 => dev.build_input_stream(
-                &cfg,
-                move |d: &[f32], _| feed(&mut d.iter().copied()),
-                err,
-                None,
-            ),
-            cpal::SampleFormat::I16 => dev.build_input_stream(
-                &cfg,
-                move |d: &[i16], _| feed(&mut d.iter().map(|s| f32::from(*s) / 32768.0)),
-                err,
-                None,
-            ),
-            cpal::SampleFormat::I32 => dev.build_input_stream(
-                &cfg,
-                move |d: &[i32], _| feed(&mut d.iter().map(|s| *s as f32 / 2_147_483_648.0)),
-                err,
-                None,
-            ),
-            cpal::SampleFormat::U16 => dev.build_input_stream(
-                &cfg,
-                move |d: &[u16], _| {
-                    feed(&mut d.iter().map(|s| (f32::from(*s) - 32768.0) / 32768.0))
-                },
-                err,
-                None,
-            ),
-            f => return Err(format!("{name}: sample format {f} is not supported")),
+            peak = 0.0;
+            peak_at = Instant::now();
         }
-        .map_err(|e| format!("{name}: {e}"))?;
-        stream.play().map_err(|e| format!("{name}: {e}"))?;
-        self._stream = Some(stream);
-        Ok(format!("LTC on \"{name}\", channel {}", ch + 1))
+        frames.clear();
+        decoder.push(&mono, &mut frames);
+        if let Some(f) = frames.last() {
+            if let Ok(mut l) = latest.lock() {
+                l.max_ff = l.max_ff.max(f.timecode.frames);
+                let fps: f64 = match l.max_ff {
+                    0..=23 => 24.0,
+                    24 => 25.0,
+                    _ if f.drop_frame => 29.97,
+                    _ => 30.0,
+                };
+                // The frame just decoded ended now: the next one begins.
+                l.secs = tc_secs(f.timecode, fps.round()) + 1.0 / fps;
+                l.at = Some(Instant::now());
+                l.fps = fps;
+                l.running = !f.reverse;
+            }
+        }
+    };
+    let err = move |e: cpal::StreamError| {
+        eprintln!("LTC input: {e}");
+        broken.store(true, Ordering::Relaxed);
+    };
+    let cfg: cpal::StreamConfig = config.clone().into();
+    let stream = match config.sample_format() {
+        cpal::SampleFormat::F32 => dev.build_input_stream(
+            &cfg,
+            move |d: &[f32], _| feed(&mut d.iter().copied()),
+            err,
+            None,
+        ),
+        cpal::SampleFormat::I16 => dev.build_input_stream(
+            &cfg,
+            move |d: &[i16], _| feed(&mut d.iter().map(|s| f32::from(*s) / 32768.0)),
+            err,
+            None,
+        ),
+        cpal::SampleFormat::I32 => dev.build_input_stream(
+            &cfg,
+            move |d: &[i32], _| feed(&mut d.iter().map(|s| *s as f32 / 2_147_483_648.0)),
+            err,
+            None,
+        ),
+        cpal::SampleFormat::U16 => dev.build_input_stream(
+            &cfg,
+            move |d: &[u16], _| feed(&mut d.iter().map(|s| (f32::from(*s) - 32768.0) / 32768.0)),
+            err,
+            None,
+        ),
+        f => return Err(format!("{name}: sample format {f} is not supported")),
     }
+    .map_err(|e| format!("{name}: {e}"))?;
+    stream.play().map_err(|e| format!("{name}: {e}"))?;
+    Ok((stream, format!("LTC on \"{name}\", channel {}", ch + 1)))
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// An audio input that never opens: the window (which calls `apply`) went on standing still.
+    #[test]
+    fn a_stuck_audio_input_holds_up_nothing() {
+        let t = Instant::now();
+        let stuck = open_on_a_thread(Box::new(|| loop {
+            std::thread::park();
+        }));
+        let cfg = TcSettings {
+            source: TcSource::Ltc,
+            ..Default::default()
+        };
+        let mut input = Input {
+            cfg: cfg.clone(),
+            ltc: Some(stuck.unwrap()),
+            ..Input::default()
+        };
+        for _ in 0..50 {
+            input.apply(&cfg);
+        }
+        assert!(input.ltc.is_some() && input.reading().is_none());
+        input.apply(&TcSettings::default());
+        assert!(input.ltc.is_none());
+        assert!(t.elapsed() < Duration::from_millis(200));
+    }
 
     #[test]
     fn mtc_over_rtp_midi_moves_the_reading() {

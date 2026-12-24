@@ -642,11 +642,13 @@ impl App {
     pub(super) fn settings_audio(&mut self, ui: &mut egui::Ui) {
         if self.audio_devices_at.elapsed() > Duration::from_secs(3) {
             self.audio_devices_at = Instant::now();
-            self.audio_devices = audio::devices();
-            self.audio_caps = audio::caps(&self.show.audio.device);
+            self.audio.look(&self.show.audio.device);
         }
+        let lists = self.audio.lists();
         let a = &mut self.show.audio;
         let before = a.clone();
+        // What the chosen device offers, once it is known.
+        let caps = lists.caps.as_ref().filter(|_| lists.device == a.device);
         ui.checkbox(&mut a.enabled, "Play the videos' sound on this computer");
         ui.add_space(6.0);
         ui.add_enabled_ui(a.enabled, |ui| {
@@ -665,13 +667,13 @@ impl App {
                         .selected_text(shown)
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut a.device, String::new(), "System default");
-                            for d in &self.audio_devices {
+                            for d in &lists.outputs {
                                 ui.selectable_value(&mut a.device, d.clone(), d);
                             }
                         });
                     ui.end_row();
 
-                    let chans = self.audio_caps.as_ref().map_or(2, |c| c.channels).max(1);
+                    let chans = caps.map_or(2, |c| c.channels).max(a.first_channel + 1);
                     ui.label(RichText::new("Channels").color(MUTED));
                     ui.horizontal(|ui| {
                         segmented(ui, &mut a.mono, &[(false, "Stereo"), (true, "Mono")]);
@@ -701,12 +703,10 @@ impl App {
                     ui.end_row();
 
                     ui.label(RichText::new("Sample rate").color(MUTED));
-                    let rates = self
-                        .audio_caps
-                        .as_ref()
+                    let rates = caps
                         .map(|c| c.rates.clone())
                         .unwrap_or_else(|| audio::RATES.to_vec());
-                    let dev_rate = self.audio_caps.as_ref().map_or(0, |c| c.default_rate);
+                    let dev_rate = caps.map_or(0, |c| c.default_rate);
                     let rate_text = |r: u32| {
                         if r == 0 {
                             if dev_rate > 0 {
@@ -745,10 +745,12 @@ impl App {
                 ui.end_row();
             });
         if before.device != a.device {
-            self.audio_caps = audio::caps(&a.device);
+            self.audio.look(&a.device);
+            self.audio_check = true;
+        } else if let Some(c) = caps.filter(|_| self.audio_check) {
             // Channels the new device doesn't have: back to the first ones.
-            let chans = self.audio_caps.as_ref().map_or(2, |c| c.channels);
-            if a.first_channel + if a.mono { 1 } else { 2 } > chans {
+            self.audio_check = false;
+            if a.first_channel + if a.mono { 1 } else { 2 } > c.channels {
                 a.first_channel = 0;
             }
         }
