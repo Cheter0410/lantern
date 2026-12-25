@@ -6,7 +6,7 @@ in PowerPoint, Keynote or LibreOffice. Written in Rust (egui), for macOS, Window
 
 - **PowerPoint as it looks:** LibreOffice turns the file into a PDF once (cached by file content),
   Lantern renders every slide in the output resolution. Also `.ppt`, `.odp`, `.key` and plain PDFs
-  (those without LibreOffice). If LibreOffice is missing, Lantern installs it with one click.
+  and pictures (PNG, JPEG, WebP, BMP, GIF: a show of one slide), those without LibreOffice. If LibreOffice is missing, Lantern installs it with one click.
 - **Live layout:** slide list with thumbnails, *On air* and *Next*, big GO+ and GO− (one slide back), blackout and reset (set apart on the right, blackout in red; on a row of their own in narrow windows), speaker
   notes, time on the slide, clock and timecode.
 - **Builds:** shapes and bullet points that come with a click in PowerPoint come with GO, step by
@@ -46,7 +46,8 @@ in PowerPoint, Keynote or LibreOffice. Written in Rust (egui), for macOS, Window
   `/lantern/first`, `/lantern/blackout [0|1]`, `/lantern/reset` (or `/clear`); for the live slide's video or sound
   `/lantern/video/play`, `/video/pause`, `/video/toggle`, `/video/restart`, `/video/seek <s>`,
   `/video/skip <±s>`; for the stage display `/lantern/stage/message "text"`, `/stage/clear`,
-  `/lantern/timer/start`, `/timer/pause`, `/timer/toggle`, `/timer/reset [minutes]`.
+  `/lantern/timer/start`, `/timer/pause`, `/timer/toggle`, `/timer/reset [minutes]`. With 0 as
+  the first value the triggers do nothing, so a button may send 0 when it is let go.
 - **On another computer:** Lantern announces itself on the network (Bonjour, `_lantern._udp`); in
   Show Master the Lantern cue lists it under *Network*. Settings › Network shows the name and the IP
   address. Timecode comes over the network too (RTP-MIDI), or as LTC by cable.
@@ -64,11 +65,12 @@ in PowerPoint, Keynote or LibreOffice. Written in Rust (egui), for macOS, Window
 
 Keys: Space, →, ↓, Page Down, Enter, N = GO+ · ←, ↑, Page Up, Backspace, P = GO− · B or . = blackout · K = play / pause the video ·
 Home = first slide · Esc = close the slide settings · Ctrl/⌘+O = open · Ctrl/⌘+R = read the file again ·
-Ctrl/⌘+E = switch between Edit and Live.
+Ctrl/⌘+E = switch between Edit and Live. With a button or slider in focus (Tab), Space, Enter and the arrow
+keys work that one instead; Esc lets go of it.
 
 **Edit and Live:** in *Live* (top right) the show is locked against accidental changes: no slide
 settings, no opening, reloading or dropping files, settings only to look at. GO, back, blackout,
-timecode and OSC work as always. The mode is kept across restarts.
+timecode and OSC work as always. Closing the window asks first. The mode is kept across restarts.
 
 **Videos in slides:** a video in a PowerPoint slide plays in its place on the display and over NDI,
 with its sound. As in the file it starts by itself or with a click; per slide it can also start

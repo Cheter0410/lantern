@@ -177,6 +177,10 @@ pub struct App {
     displays: Vec<Disp>,
     displays_at: Instant,
     settings_open: bool,
+    /// Asked to close while Live: the question is on the screen.
+    ask_close: bool,
+    /// "Close" was the answer.
+    close_ok: bool,
     settings_tab: SettingsTab,
     net: net::Net,
     /// When each output window was asked for (by display).
@@ -264,6 +268,8 @@ impl App {
             displays: Vec::new(),
             displays_at: Instant::now() - Duration::from_secs(10),
             settings_open: false,
+            ask_close: false,
+            close_ok: false,
             settings_tab: SettingsTab::default(),
             net: net::Net::default(),
             output_started: HashMap::new(),
@@ -436,6 +442,13 @@ impl App {
                         }
                     }
                 }
+                if crate::showfolder::is_picture(&path) {
+                    let bytes =
+                        std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                    let c2 = c.clone();
+                    let deck = Deck::open_picture(&bytes, move || c2.request_repaint())?;
+                    return Ok((path.clone(), None, deck, Vec::new()));
+                }
                 let pdf = if is_pdf {
                     path.clone()
                 } else {
@@ -541,10 +554,11 @@ impl App {
 
     fn pick_file(&mut self, ctx: &egui::Context) {
         if let Some(p) = rfd::FileDialog::new()
-            .add_filter(
-                "Presentations",
-                &["pptx", "ppt", "odp", "key", "pdf", "lantern"],
-            )
+            .add_filter("Presentations and pictures", &{
+                let mut v = crate::showfolder::PRESENTATIONS.to_vec();
+                v.push("lantern");
+                v
+            })
             .pick_file()
         {
             self.open(&p, ctx);
@@ -916,13 +930,28 @@ impl App {
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() {
+        if ctx.text_edit_focused() {
             return;
         }
         // Fresh presses only (a key held down must not run through the slides), and none that
         // belong to a shortcut (Cmd+P, Cmd+B).
+        // One key does one thing: with a button or slider in focus (Tab), the keys that work it
+        // are its own.
+        let focused = ctx.memory(|m| m.focused().is_some());
+        let taken = move |k: Key| {
+            focused
+                && matches!(
+                    k,
+                    Key::Space
+                        | Key::Enter
+                        | Key::ArrowLeft
+                        | Key::ArrowRight
+                        | Key::ArrowUp
+                        | Key::ArrowDown
+                )
+        };
         let fresh = |i: &egui::InputState, k: Key| {
-            i.events.iter().any(|e| {
+            !taken(k) && i.events.iter().any(|e| {
                 matches!(e, egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. }
                     if *key == k && !modifiers.command && !modifiers.ctrl && !modifiers.alt)
             })
@@ -970,7 +999,9 @@ impl App {
             self.load(ctx);
         }
         if escape {
-            if self.settings_open {
+            if self.ask_close {
+                self.ask_close = false;
+            } else if self.settings_open {
                 self.settings_open = false;
             } else {
                 self.selected = None;
@@ -1129,7 +1160,9 @@ impl App {
             if !self.live()
                 && ui
                     .add(tool(Icon::Folder, "Open"))
-                    .on_hover_text("PowerPoint, Keynote, OpenDocument or PDF (Ctrl/Cmd+O)")
+                    .on_hover_text(
+                        "PowerPoint, Keynote, OpenDocument, PDF or a picture (Ctrl/Cmd+O)",
+                    )
                     .clicked()
             {
                 self.pick_file(&ctx);
@@ -2778,7 +2811,8 @@ impl App {
             }
             ui.add_space(10.0);
             ui.label(
-                RichText::new("or drop a file here  ·  PowerPoint, Keynote, PDF").color(MUTED),
+                RichText::new("or drop a file here  ·  PowerPoint, Keynote, PDF, pictures")
+                    .color(MUTED),
             );
         });
     }
@@ -3285,6 +3319,7 @@ impl eframe::App for App {
     /// is not): timecode, remotes, NDI, sound and the automatic saving go on. No input here,
     /// what `ctx.input` has then is old.
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.guard_close(ctx);
         if self.displays_at.elapsed() > Duration::from_secs(2) {
             self.displays_at = Instant::now();
             self.look_at_displays(frame);
@@ -3370,6 +3405,7 @@ impl eframe::App for App {
         }
         if self.screen == start::Screen::Main {
             self.keys(&ctx);
+            self.close_question(&ctx);
             // What a key just did shows in this very frame.
             self.want_pictures();
             self.update_on_air();
@@ -3400,6 +3436,60 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// Closing in Live takes the slides off the outputs: ask first. (Runs with the window hidden
+    /// too.)
+    fn guard_close(&mut self, ctx: &egui::Context) {
+        let asked = ctx.input(|i| i.viewport().close_requested());
+        if asked && !self.close_ok && self.live() && self.screen == start::Screen::Main {
+            self.ask_close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+    }
+
+    /// The show goes on behind the question: GO, timecode and the remotes work.
+    fn close_question(&mut self, ctx: &egui::Context) {
+        if !self.ask_close {
+            return;
+        }
+        let mut close = false;
+        egui::Window::new("Close Lantern?")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .order(egui::Order::Foreground)
+            .frame(
+                Frame::window(&ctx.global_style())
+                    .fill(PANEL)
+                    .inner_margin(Margin::same(16)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(360.0);
+                ui.label("The show is live. Closing takes the slides off the outputs.");
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(button(Icon::Play, "Keep running").primary())
+                        .clicked()
+                    {
+                        self.ask_close = false;
+                    }
+                    if ui
+                        .add(button(Icon::Close, "Close Lantern").danger())
+                        .clicked()
+                    {
+                        close = true;
+                    }
+                });
+            });
+        if close || !self.live() {
+            self.ask_close = false;
+        }
+        if close {
+            self.close_ok = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
     /// Whether the presentation changed on the disk (every two seconds).
     fn look_at_file(&mut self) {
         if let Some(r) = self.mtime_rx.as_ref().map(|rx| rx.try_recv()) {

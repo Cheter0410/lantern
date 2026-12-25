@@ -6,7 +6,7 @@ use super::*;
 use crate::audio;
 use crate::media::{self, Clip, Playing};
 use crate::pptx::{MediaSource, VideoInfo};
-use crate::show::{VideoEnd, VideoStart};
+use crate::show::{PastEdge, VideoEnd, VideoStart};
 
 /// A video drawn over its slide: texture and where it sits in the output
 /// picture (pixels of an output of size `of`).
@@ -209,7 +209,8 @@ impl App {
         let Some(m) = self.video_mode(i) else { return };
         let target = if self.player.blackout { 0.0 } else { m.volume };
         let mut ended = false;
-        let (at, size, of) = self.video_place(i);
+        let place = self.video_place(i);
+        let (at, size, of) = (place.at, place.size, self.output_size());
         if let Some(v) = self.video.as_mut() {
             if let Some(p) = v.playing.as_mut() {
                 if (v.gain - target).abs() > 1e-4 {
@@ -257,12 +258,12 @@ impl App {
     }
 
     /// Pixel position and size of slide `i`'s video in the output picture.
-    pub(super) fn video_place(&self, i: usize) -> ((u32, u32), (u32, u32), (u32, u32)) {
+    pub(super) fn video_place(&self, i: usize) -> media::Place {
         let (w, h) = self.output_size();
         let aspect = self.deck.as_ref().map_or(16.0 / 9.0, |d| d.aspect);
         let rect = self.video_info(i).map_or([0.0, 0.0, 1.0, 1.0], |v| v.rect);
-        let (at, size) = media::place(rect, aspect, w, h);
-        (at, size, (w, h))
+        let edge = self.show.slides.get(i).map(|c| c.video.past_edge);
+        media::place(rect, aspect, w, h, edge.unwrap_or_default())
     }
 
     /// Start the live slide's video.
@@ -272,13 +273,14 @@ impl App {
         };
         let Some(m) = self.video_mode(i) else { return };
         let target = if self.player.blackout { 0.0 } else { m.volume };
-        let (_, size, _) = self.video_place(i);
+        let media::Place { size, part, .. } = self.video_place(i);
         let r = match (self.clips.get(&i), media::ffmpeg()) {
             (Some(Ok(clip)), Some(ff)) => Playing::start(media::Start {
                 ffmpeg: &ff,
                 clip,
                 w: size.0,
                 h: size.1,
+                part,
                 fps: self.output_fps().clamp(25, 60),
                 looped: m.end == VideoEnd::Loop,
                 mixer: &self.audio.mixer,
@@ -811,6 +813,22 @@ impl App {
                 })
                 .small()
                 .color(MUTED),
+            );
+        }
+        if !audio_only && media::past_edge(info.rect) {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("The video reaches past the slide")
+                    .small()
+                    .color(MUTED),
+            );
+            segmented(
+                ui,
+                &mut v.past_edge,
+                &[
+                    (PastEdge::Crop, Icon::Image, "Cut off"),
+                    (PastEdge::Shrink, Icon::Down, "Smaller"),
+                ],
             );
         }
         ui.add_space(4.0);

@@ -1,4 +1,4 @@
-//! Slide pictures: a worker thread owns the PDF and renders pages on
+//! Slide pictures: a worker thread owns the PDF (or the picture) and renders pages on
 //! request, fitted (letterboxed) into the size asked for.
 
 use hayro::hayro_interpret::InterpreterSettings;
@@ -142,8 +142,83 @@ pub fn guarded<T>(f: impl FnOnce() -> Option<T>) -> Option<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(None)
 }
 
-fn draw(shared: &Shared, pdf: &Pdf, wake: &dyn Fn()) {
+fn draw_pdf(shared: &Shared, pdf: &Pdf, wake: &dyn Fn()) {
     let mut cache = RenderCache::new();
+    draw(shared, wake, |page, w, h| {
+        let image = guarded(|| render_page(pdf, &cache, page, w, h));
+        if image.is_none() {
+            cache = RenderCache::new();
+        }
+        image
+    });
+}
+
+/// The largest picture read, in pixels (a phone's panorama is 60 million).
+const MAX_PIXELS: u64 = 120_000_000;
+
+/// Read a picture, turned the way the camera was held, on black.
+fn read_picture(bytes: &[u8]) -> Result<Image, String> {
+    use image::ImageDecoder;
+    let bad = |e: &dyn std::fmt::Display| format!("This picture can't be read ({e}).");
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| bad(&e))?
+        .into_decoder()
+        .map_err(|e| bad(&e))?;
+    let (w, h) = decoder.dimensions();
+    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_PIXELS {
+        return Err(format!("This picture is too large ({w} × {h})."));
+    }
+    let turn = decoder.orientation().ok();
+    let mut img = image::DynamicImage::from_decoder(decoder).map_err(|e| bad(&e))?;
+    if let Some(o) = turn {
+        img.apply_orientation(o);
+    }
+    let mut img = img.into_rgba8();
+    for px in img.pixels_mut() {
+        let [r, g, b, a] = px.0;
+        if a < 255 {
+            let on_black = |v: u8| (u16::from(v) * u16::from(a) / 255) as u8;
+            px.0 = [on_black(r), on_black(g), on_black(b), 255];
+        }
+    }
+    Ok(Image {
+        w: img.width(),
+        h: img.height(),
+        rgba: Arc::new(img.into_raw()),
+    })
+}
+
+/// `img` fitted into `w` x `h` with bars, resampled smoothly.
+fn scaled(img: &Image, w: u32, h: u32) -> Option<Image> {
+    let (s, ox, oy) = fit(img.w as f32, img.h as f32, w, h);
+    let size = |v: u32, max: u32| ((v as f32 * s).round() as u32).clamp(1, max.max(1));
+    let (sw, sh) = (size(img.w, w), size(img.h, h));
+    let src: image::ImageBuffer<image::Rgba<u8>, &[u8]> =
+        image::ImageBuffer::from_raw(img.w, img.h, img.rgba.as_slice())?;
+    let small = image::imageops::resize(&src, sw, sh, image::imageops::FilterType::CatmullRom);
+    let mut out = (*Image::black(w, h).rgba).clone();
+    let small = small.into_raw();
+    let cols = sw.min(w.saturating_sub(ox)) as usize * 4;
+    for y in 0..sh.min(h.saturating_sub(oy)) {
+        let from = (y * sw) as usize * 4;
+        let to = ((y + oy) * w + ox) as usize * 4;
+        out.get_mut(to..to + cols)?
+            .copy_from_slice(small.get(from..from + cols)?);
+    }
+    Some(Image {
+        w,
+        h,
+        rgba: Arc::new(out),
+    })
+}
+
+/// Draws what the board asks for until the deck is closed.
+fn draw(
+    shared: &Shared,
+    wake: &dyn Fn(),
+    mut page_image: impl FnMut(usize, u32, u32) -> Option<Image>,
+) {
     loop {
         let job = {
             let mut b = shared.board();
@@ -165,11 +240,8 @@ fn draw(shared: &Shared, pdf: &Pdf, wake: &dyn Fn()) {
             }
         };
         let (page, w, h, kind) = job;
-        let image = guarded(|| render_page(pdf, &cache, page, w, h));
+        let image = page_image(page, w, h);
         let failed = image.is_none();
-        if failed {
-            cache = RenderCache::new();
-        }
         {
             let mut b = shared.board();
             b.busy = None;
@@ -201,6 +273,26 @@ impl Deck {
         if pages == 0 {
             return Err("The converted presentation has no pages.".into());
         }
+        Self::start(pages, size, move |sh| draw_pdf(sh, &pdf, &wake))
+    }
+
+    /// One picture (PNG, JPEG …) as a deck of one page; what is see-through is black.
+    pub fn open_picture(bytes: &[u8], wake: impl Fn() + Send + 'static) -> Result<Self, String> {
+        let opened = guarded(|| Some(read_picture(bytes)));
+        let img = opened.unwrap_or_else(|| Err("This picture is damaged.".into()))?;
+        let size = Some((img.w as f32, img.h as f32));
+        Self::start(1, size, move |sh| {
+            draw(sh, &wake, |page, w, h| {
+                (page == 0).then(|| scaled(&img, w, h)).flatten()
+            });
+        })
+    }
+
+    fn start(
+        pages: usize,
+        size: Option<(f32, f32)>,
+        work: impl FnOnce(&Shared) + Send + 'static,
+    ) -> Result<Self, String> {
         let aspect = size
             .map(|(w, h)| w / h)
             .filter(|a| a.is_finite() && *a > 0.01 && *a < 100.0)
@@ -212,7 +304,7 @@ impl Deck {
         let sh = shared.clone();
         std::thread::Builder::new()
             .name("lantern-render".into())
-            .spawn(move || draw(&sh, &pdf, &wake))
+            .spawn(move || work(&sh))
             .map_err(|e| e.to_string())?;
         Ok(Deck {
             pages,
@@ -315,6 +407,34 @@ mod tests {
         assert_eq!(&r.image.rgba[0..4], &[0, 0, 0, 255]);
         let mid = ((200 * 400 + 200) * 4) as usize;
         assert_ne!(&r.image.rgba[mid..mid + 4], &[0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn a_picture_is_a_deck_of_one_page() {
+        // Red on the left, see-through on the right, 4:2.
+        let img = image::RgbaImage::from_fn(400, 200, |x, _| {
+            image::Rgba(if x < 200 {
+                [255, 0, 0, 255]
+            } else {
+                [255; 4].map(|_| 0)
+            })
+        });
+        for f in [image::ImageFormat::Png, image::ImageFormat::WebP] {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut bytes, f).unwrap();
+            let bytes = bytes.into_inner();
+            let deck = Deck::open_picture(&bytes, || {}).unwrap();
+            assert_eq!((deck.pages, deck.aspect), (1, 2.0));
+            deck.want(&[(0, 160, 160)]);
+            let r = next(&deck).remove(0);
+            let at = |x: usize, y: usize| &r.image.rgba[(y * 160 + x) * 4..][..4];
+            assert!(!r.failed);
+            assert_eq!(at(40, 80), [255, 0, 0, 255]);
+            assert_eq!(at(120, 80), [0, 0, 0, 255], "see-through is black");
+            assert_eq!(at(40, 10), [0, 0, 0, 255], "bar");
+            assert!(Deck::open_picture(&bytes[..bytes.len() / 2], || {}).is_err());
+        }
+        assert!(Deck::open_picture(b"no picture", || {}).is_err());
     }
 
     /// The pictures drawn since the last call, at least one.

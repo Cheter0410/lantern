@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.4.0
+
+- Pictures (PNG, JPEG, WebP, BMP, GIF) open like a presentation: a show of one slide. Photos stand the way
+  the camera was held; what is see-through is black.
+- Closing the window or quitting (Cmd+Q) in Live asks first. The show goes on behind the question.
+- A video that reaches past the edge of its slide is cut off there, as in PowerPoint. It used to be squeezed.
+  In the slide's settings it can be made smaller instead, so that all of it shows.
+- One key does one thing: with a button chosen with Tab, Space, Enter and the arrow keys work that button
+  and are no GO as well. The other keys (Page Down of a clicker, N, P, B, K) stay the show's; until now they
+  did nothing then. Escape lets go of the button.
+- OSC: a button that sends 1 when pressed and 0 when let go acts once, not twice. `/lantern/blackout 0`
+  still ends the blackout.
+
 ## 1.3.0
 
 **New look**

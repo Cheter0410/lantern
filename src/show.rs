@@ -50,6 +50,16 @@ pub enum VideoEnd {
     Next,
 }
 
+/// A video that reaches past the edge of its slide.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum PastEdge {
+    /// Cut off at the edge, as PowerPoint shows it.
+    #[default]
+    Crop,
+    /// The whole video, smaller, inside the slide.
+    Shrink,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(default)]
 pub struct VideoCfg {
@@ -57,6 +67,7 @@ pub struct VideoCfg {
     pub end: VideoEnd,
     /// 0..1; `None` = as in the presentation.
     pub volume: Option<f32>,
+    pub past_edge: PastEdge,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]

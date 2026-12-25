@@ -31,7 +31,18 @@ pub struct Plan {
 }
 
 /// Presentations Lantern opens.
-pub const PRESENTATIONS: &[&str] = &["pptx", "ppt", "odp", "key", "pdf"];
+pub const PRESENTATIONS: &[&str] = &[
+    "pptx", "ppt", "odp", "key", "pdf", "png", "jpg", "jpeg", "bmp", "gif", "webp",
+];
+
+/// Single pictures: a show of one slide.
+const PICTURES: &[&str] = &["png", "jpg", "jpeg", "bmp", "gif", "webp"];
+
+pub fn is_picture(p: &Path) -> bool {
+    p.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| PICTURES.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
 
 pub fn is_presentation(p: &Path) -> bool {
     p.extension()

@@ -77,9 +77,41 @@ fn number(args: &[OscType]) -> Option<f64> {
     })
 }
 
+/// A button that was let go: controllers send 1 when pressed and 0 then. Only where 0 is a value
+/// (blackout off, a time, a text) is it a command.
+fn let_go(a: &str, args: &[OscType]) -> bool {
+    let button = matches!(
+        a,
+        "/go"
+            | "/next"
+            | "/back"
+            | "/prev"
+            | "/previous"
+            | "/first"
+            | "/reset"
+            | "/clear"
+            | "/video"
+            | "/video/play"
+            | "/video/resume"
+            | "/video/pause"
+            | "/video/toggle"
+            | "/video/restart"
+            | "/stage/clear"
+            | "/timer"
+            | "/timer/start"
+            | "/timer/pause"
+            | "/timer/stop"
+            | "/timer/toggle"
+    ) || a.starts_with("/slide/");
+    button && !matches!(args.first(), Some(OscType::String(_))) && number(args) == Some(0.0)
+}
+
 pub fn parse(addr: &str, args: &[OscType]) -> Option<Command> {
     let a = addr.trim_end_matches('/').to_ascii_lowercase();
     let a = a.strip_prefix("/lantern").unwrap_or(&a);
+    if let_go(a, args) {
+        return None;
+    }
     match a {
         "/go" | "/next" => Some(Command::Go),
         "/back" | "/prev" | "/previous" => Some(Command::Back),
@@ -191,6 +223,38 @@ impl Listener {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn letting_a_button_go_does_nothing() {
+        let zero = [
+            OscType::Int(0),
+            OscType::Float(0.0),
+            OscType::Double(0.0),
+            OscType::Bool(false),
+        ];
+        for z in zero {
+            for a in ["go", "back", "first", "reset", "slide/3", "video/toggle"] {
+                assert_eq!(
+                    parse(&format!("/lantern/{a}"), std::slice::from_ref(&z)),
+                    None,
+                    "{a}"
+                );
+            }
+            assert_eq!(
+                parse("/lantern/blackout", &[z]),
+                Some(Command::Blackout(Some(false)))
+            );
+        }
+        assert_eq!(
+            parse("/lantern/go", &[OscType::Float(1.0)]),
+            Some(Command::Go)
+        );
+        assert_eq!(parse("/lantern/go", &[]), Some(Command::Go));
+        assert_eq!(
+            parse("/lantern/video/seek", &[OscType::Int(0)]),
+            Some(Command::Video(VideoCmd::Seek(0.0)))
+        );
+    }
 
     #[test]
     fn addresses() {

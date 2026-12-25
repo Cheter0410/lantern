@@ -244,7 +244,7 @@ impl App {
         ui.add_space(4.0);
         ui.label(
             RichText::new(format!(
-                "Version {}  ·  PowerPoint, Keynote, PDF  ·  Display, NDI®, Timecode",
+                "Version {}  ·  PowerPoint, Keynote, PDF, pictures  ·  Display, NDI®, Timecode",
                 env!("CARGO_PKG_VERSION")
             ))
             .size(13.0)

@@ -11,6 +11,7 @@
 
 use crate::audio::{Mixer, Voice};
 use crate::deck::Image;
+use crate::show::PastEdge;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -121,6 +122,8 @@ pub struct Start<'a> {
     /// Picture size in pixels.
     pub w: u32,
     pub h: u32,
+    /// The part of the video that shows ([`Place::part`]).
+    pub part: [f32; 4],
     pub fps: u32,
     pub looped: bool,
     pub mixer: &'a Arc<Mixer>,
@@ -162,6 +165,7 @@ pub struct Playing {
     ffmpeg: PathBuf,
     clip: Clip,
     size: (u32, u32),
+    part: [f32; 4],
     fps_in: u32,
     picture: bool,
     mixer: Arc<Mixer>,
@@ -206,7 +210,10 @@ impl Playing {
                 .arg("-i")
                 .arg(&s.clip.file)
                 .args(["-an", "-sn", "-vf"])
-                .arg(format!("fps={fps},scale={w}:{h}:flags=bicubic"))
+                .arg(format!(
+                    "{}fps={fps},scale={w}:{h}:flags=bicubic",
+                    crop_filter(s.part)
+                ))
                 .args(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
@@ -317,6 +324,7 @@ impl Playing {
             ffmpeg: s.ffmpeg.to_path_buf(),
             clip: s.clip.clone(),
             size: (s.w, s.h),
+            part: s.part,
             fps_in: s.fps,
             picture: s.picture,
             mixer: s.mixer.clone(),
@@ -437,6 +445,7 @@ impl Playing {
             clip: &self.clip,
             w: self.size.0,
             h: self.size.1,
+            part: self.part,
             fps: self.fps_in,
             looped: self.looped,
             mixer: &self.mixer,
@@ -554,9 +563,24 @@ pub fn paste(base: &Image, video: &Image, at: (u32, u32)) -> Image {
     }
 }
 
-/// Where a video goes in a picture of `w` x `h` showing a slide of `aspect`
-/// (letterboxed): pixel position and size.
-pub fn place(rect: [f32; 4], aspect: f32, w: u32, h: u32) -> ((u32, u32), (u32, u32)) {
+/// Where a video goes in a picture, in pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub at: (u32, u32),
+    pub size: (u32, u32),
+    /// The part of the video that shows: x, y, width, height (0..1).
+    pub part: [f32; 4],
+}
+
+/// Whether a video box (parts of the slide) reaches past the slide by more than a rounding.
+pub fn past_edge(rect: [f32; 4]) -> bool {
+    let [x, y, w, h] = rect;
+    x < -0.002 || y < -0.002 || x + w > 1.002 || y + h > 1.002
+}
+
+/// Where a video goes in a picture of `w` x `h` showing a slide of `aspect` (letterboxed).
+/// Its box may reach past the slide: `edge` says what then.
+pub fn place(rect: [f32; 4], aspect: f32, w: u32, h: u32, edge: PastEdge) -> Place {
     let (fw, fh) = (w as f32, h as f32);
     let (sw, sh) = if fw / fh > aspect {
         (fh * aspect, fh)
@@ -564,17 +588,59 @@ pub fn place(rect: [f32; 4], aspect: f32, w: u32, h: u32) -> ((u32, u32), (u32, 
         (fw, fw / aspect)
     };
     let (ox, oy) = ((fw - sw) / 2.0, (fh - sh) / 2.0);
-    let x = (ox + rect[0] * sw).round().max(0.0) as u32;
-    let y = (oy + rect[1] * sh).round().max(0.0) as u32;
-    let vw = ((rect[2] * sw).round() as u32)
+    // What of the box is on the slide.
+    let (l, t) = (rect[0].clamp(0.0, 1.0), rect[1].clamp(0.0, 1.0));
+    let r = (rect[0] + rect[2]).clamp(l, 1.0);
+    let b = (rect[1] + rect[3]).clamp(t, 1.0);
+    let mut on = [l, t, r - l, b - t];
+    let mut part = [0.0, 0.0, 1.0, 1.0];
+    if past_edge(rect) && rect[2] > 0.0 && rect[3] > 0.0 {
+        match edge {
+            PastEdge::Crop => {
+                part = [
+                    (l - rect[0]) / rect[2],
+                    (t - rect[1]) / rect[3],
+                    on[2] / rect[2],
+                    on[3] / rect[3],
+                ];
+            }
+            PastEdge::Shrink => {
+                let k = (on[2] / rect[2]).min(on[3] / rect[3]);
+                let (nw, nh) = (rect[2] * k, rect[3] * k);
+                on = [l + (on[2] - nw) / 2.0, t + (on[3] - nh) / 2.0, nw, nh];
+            }
+        }
+    }
+    let x = (ox + on[0] * sw).round().max(0.0) as u32;
+    let y = (oy + on[1] * sh).round().max(0.0) as u32;
+    let vw = ((on[2] * sw).round() as u32)
         .min(w.saturating_sub(x))
         .max(2)
         & !1;
-    let vh = ((rect[3] * sh).round() as u32)
+    let vh = ((on[3] * sh).round() as u32)
         .min(h.saturating_sub(y))
         .max(2)
         & !1;
-    ((x, y), (vw, vh))
+    Place {
+        at: (x, y),
+        size: (vw, vh),
+        part,
+    }
+}
+
+/// FFmpeg's filter for one part of the picture; empty for the whole one.
+fn crop_filter(part: [f32; 4]) -> String {
+    if part == [0.0, 0.0, 1.0, 1.0] {
+        return String::new();
+    }
+    let [x, y, w, h] = part.map(|v| {
+        if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    });
+    format!("crop=max(iw*{w:.5}\\,2):max(ih*{h:.5}\\,2):iw*{x:.5}:ih*{y:.5},")
 }
 
 /// Text for a time: `1:05`, `1:02:03`.
@@ -601,16 +667,54 @@ mod tests {
         assert!(!parse_probe("  Stream #0:0: Video: h264").audio);
     }
 
+    /// A video half off the slide keeps its proportions, cut or smaller.
+    #[test]
+    fn videos_past_the_edge_are_cut_or_smaller_but_not_squeezed() {
+        // Half its width off to the left, on a 16:9 slide.
+        let rect = [-0.25, 0.25, 0.5, 0.5];
+        assert!(past_edge(rect));
+        let p = place(rect, 16.0 / 9.0, 1920, 1080, PastEdge::Crop);
+        assert_eq!((p.at, p.size), ((0, 270), (480, 540)));
+        assert_eq!(p.part, [0.5, 0.0, 0.5, 1.0]);
+        assert_eq!(
+            crop_filter(p.part),
+            "crop=max(iw*0.50000\\,2):max(ih*1.00000\\,2):iw*0.50000:ih*0.00000,"
+        );
+        let p = place(rect, 16.0 / 9.0, 1920, 1080, PastEdge::Shrink);
+        assert_eq!((p.at, p.size), ((0, 405), (480, 270)));
+        assert_eq!(p.part, [0.0, 0.0, 1.0, 1.0]);
+        // Bigger than the slide: the slide is filled. On a 4:3 slide the bars stay black.
+        let p = place(
+            [-0.5, -0.5, 2.0, 2.0],
+            4.0 / 3.0,
+            1920,
+            1080,
+            PastEdge::Crop,
+        );
+        assert_eq!((p.at, p.size), ((240, 0), (1440, 1080)));
+        assert_eq!(p.part, [0.25, 0.25, 0.5, 0.5]);
+        // A rounding is not an edge.
+        assert!(!past_edge([-0.0005, 0.0, 1.001, 1.0]));
+        // Off the slide altogether: nothing breaks.
+        let p = place([1.5, 0.0, 0.5, 0.5], 16.0 / 9.0, 1920, 1080, PastEdge::Crop);
+        assert_eq!(p.size, (2, 540));
+    }
+
     #[test]
     fn places_videos_on_letterboxed_slides() {
+        let at = |rect, aspect| {
+            let p = place(rect, aspect, 1920, 1080, PastEdge::Crop);
+            assert_eq!(p.part, [0.0, 0.0, 1.0, 1.0]);
+            (p.at, p.size)
+        };
         // 16:9 slide in a 16:9 picture: right half, lower half.
         assert_eq!(
-            place([0.5, 0.5, 0.5, 0.5], 16.0 / 9.0, 1920, 1080),
+            at([0.5, 0.5, 0.5, 0.5], 16.0 / 9.0),
             ((960, 540), (960, 540))
         );
         // 4:3 slide in 16:9: pillarboxed by 240 px.
         assert_eq!(
-            place([0.0, 0.0, 1.0, 1.0], 4.0 / 3.0, 1920, 1080),
+            at([0.0, 0.0, 1.0, 1.0], 4.0 / 3.0),
             ((240, 0), (1440, 1080))
         );
         assert_eq!(fmt_time(65.4), "1:05");
@@ -664,6 +768,7 @@ mod tests {
             clip: &clip,
             w: 64,
             h: 36,
+            part: [0.0, 0.0, 1.0, 1.0],
             fps: 25,
             looped: false,
             mixer: &out.mixer,
@@ -712,6 +817,7 @@ mod tests {
             clip: &clip,
             w: 1920,
             h: 1080,
+            part: [0.0, 0.0, 1.0, 1.0],
             fps: 25,
             looped: false,
             mixer: &out.mixer,
@@ -805,6 +911,7 @@ mod tests {
                 clip: &clip,
                 w: 64,
                 h: 36,
+                part: [0.0, 0.0, 1.0, 1.0],
                 fps: 25,
                 looped: false,
                 mixer: &out.mixer,

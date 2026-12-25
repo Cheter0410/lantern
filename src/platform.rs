@@ -53,5 +53,45 @@ pub fn raise_output_windows(title: &str, frame: [f32; 4]) {
     }
 }
 
+/// Quit (Cmd+Q) in the menu closes the main window instead of ending the program at once, so
+/// that Lantern can ask first while a show is live. `true` when the menu was there.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code, unused_unsafe)]
+pub fn quit_closes_window(title: &str) -> bool {
+    use objc2::{sel, MainThreadMarker};
+    use objc2_app_kit::NSApplication;
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    // SAFETY: AppKit calls on the main thread; the window lives as long as the program, and a
+    // menu item holds its target weakly.
+    unsafe {
+        let app = NSApplication::sharedApplication(mtm);
+        let windows = app.windows();
+        let Some(win) = windows.iter().find(|w| w.title().to_string() == title) else {
+            return false;
+        };
+        let Some(menu) = app.mainMenu() else {
+            return false;
+        };
+        for top in menu.itemArray().iter() {
+            let Some(sub) = top.submenu() else { continue };
+            for item in sub.itemArray().iter() {
+                if item.action() == Some(sel!(terminate:)) {
+                    item.setAction(Some(sel!(performClose:)));
+                    item.setTarget(Some(&win));
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn quit_closes_window(_title: &str) -> bool {
+    true
+}
+
 #[cfg(not(target_os = "macos"))]
 pub fn raise_output_windows(_title: &str, _frame: [f32; 4]) {}

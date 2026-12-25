@@ -69,15 +69,19 @@ fn main() -> eframe::Result<()> {
             viewport,
             ..Default::default()
         },
-        Box::new(|cc| Ok(Box::new(Window(app::App::new(&cc.egui_ctx, open), window)))),
+        Box::new(|cc| {
+            let app = app::App::new(&cc.egui_ctx, open);
+            Ok(Box::new(Window(app, window, 0)))
+        }),
     )
 }
 
 /// The smallest the main window gets.
 const MIN_SIZE: [f32; 2] = [900.0, 600.0];
 
-/// The app, and where its window is (saved on exit).
-struct Window(app::App, ui_kit::window::Keeper);
+/// The app, where its window is (saved on exit), and how often the Quit menu was looked for (done:
+/// `u8::MAX`).
+struct Window(app::App, ui_kit::window::Keeper, u8);
 
 impl eframe::App for Window {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
@@ -86,6 +90,13 @@ impl eframe::App for Window {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.0.ui(ui, frame);
+        if self.2 < 100 {
+            self.2 = if platform::quit_closes_window("Lantern") {
+                u8::MAX
+            } else {
+                self.2 + 1
+            };
+        }
         self.1.track(ui.ctx());
         ui_kit::focus_ring(ui.ctx());
     }

@@ -1731,3 +1731,112 @@ fn closing_is_quick() {
     assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A click on the window's close button in Live asks; the show goes on meanwhile.
+#[test]
+fn closing_in_live_asks_first() {
+    let dir = temp_dir("close");
+    let mut h = show_of(&dir, 3);
+    let close = |h: &mut Harness<'_, App>| {
+        h.input_mut()
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events
+            .push(egui::ViewportEvent::Close);
+        h.step();
+        let sent = h.output().viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .clone();
+        if let Some(v) = h.input_mut().viewports.get_mut(&egui::ViewportId::ROOT) {
+            v.events.clear();
+        }
+        sent
+    };
+    // Edit: closes at once.
+    assert!(close(&mut h).is_empty());
+    assert!(!h.state().ask_close);
+
+    h.state_mut().settings.live = true;
+    let sent = close(&mut h);
+    assert!(
+        sent.contains(&egui::ViewportCommand::CancelClose),
+        "{sent:?}"
+    );
+    h.run_steps(3);
+    h.get_by_label("Close Lantern");
+    if let Some(d) = std::env::var_os("LANTERN_SHOTS").map(PathBuf::from) {
+        if let Ok(img) = h.render() {
+            let _ = img.save(d.join("close-question.png"));
+        }
+    }
+    h.key_press(Key::Space);
+    h.run_steps(2);
+    assert_eq!(h.state().player.current, Some(0), "GO works behind it");
+    h.get_by_label("Keep running").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Close Lantern").is_none());
+    assert!(!h.state().close_ok);
+
+    assert!(!close(&mut h).is_empty());
+    h.run_steps(3);
+    h.get_by_label("Close Lantern").click();
+    h.run_steps(3);
+    assert!(h.state().close_ok);
+    assert!(close(&mut h).is_empty(), "closes now");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Space on a button chosen with Tab presses that button and is not a GO as well.
+#[test]
+fn one_key_does_one_thing() {
+    let dir = temp_dir("one-key");
+    let mut h = show_of(&dir, 5);
+    // Clicking a button does not leave it in focus.
+    h.get_by_label("Settings").click();
+    h.run_steps(3);
+    assert!(h.state().settings_open);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(!h.state().settings_open);
+    h.key_press(Key::Space);
+    h.run_steps(3);
+    assert_eq!(h.state().player.current, Some(0));
+
+    h.get_by_label("Settings").focus();
+    h.run_steps(3);
+    for k in [Key::Space, Key::Enter] {
+        let was = h.state().settings_open;
+        h.key_press(k);
+        h.run_steps(3);
+        assert_ne!(h.state().settings_open, was, "{k:?} presses the button");
+        assert_eq!(h.state().player.current, Some(0), "{k:?} is no GO as well");
+    }
+    // The clicker's keys and the letters stay the show's.
+    h.key_press(Key::PageDown);
+    h.run_steps(3);
+    assert_eq!(h.state().player.current, Some(1));
+    // Escape lets go of the button.
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    h.key_press(Key::Space);
+    h.run_steps(3);
+    assert_eq!(h.state().player.current, Some(2));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_picture_is_a_show_of_one_slide() {
+    let dir = temp_dir("picture");
+    let file = dir.join("Logo.PNG");
+    let img = image::RgbImage::from_pixel(320, 180, image::Rgb([10, 200, 30]));
+    img.save_with_format(&file, image::ImageFormat::Png)
+        .expect("write picture");
+    let mut h = harness_for(file);
+    run_until(&mut h, "the picture", |a| a.slides.len() == 1);
+    h.key_press(Key::Space);
+    run_until(&mut h, "it on the output", |a| a.on_air.cur.is_some());
+    assert_eq!(h.state().player.current, Some(0));
+    assert_eq!(h.state().load_error, None);
+    let _ = std::fs::remove_dir_all(dir);
+}
