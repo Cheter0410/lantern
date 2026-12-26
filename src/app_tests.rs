@@ -1840,3 +1840,92 @@ fn a_picture_is_a_show_of_one_slide() {
     assert_eq!(h.state().load_error, None);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ---------------------------------------------------------------- the preview output
+
+/// The next slide goes out by itself: over NDI and on its own display, not touched by a blackout,
+/// never on a display the audience sees.
+#[test]
+fn the_preview_shows_what_go_brings() {
+    let dir = temp_dir("preview");
+    let shots = Shots(std::env::var_os("LANTERN_SHOTS").map(PathBuf::from));
+    let mut h = show_of(&dir, 3);
+    {
+        let a = h.state_mut();
+        a.displays = (0..4).map(|i| fake_display(i, i == 0)).collect();
+        a.displays_at = Instant::now() + Duration::from_secs(3600);
+        a.show.output.resolution = crate::show::Resolution::Hd720;
+        a.show.output.display = Some(1);
+        a.show.output.more = vec![2];
+        a.show.preview.display = Some(3);
+        a.show.preview.ndi = true;
+        a.show.preview.ndi_name = "Next test".into();
+    }
+    let shows = |a: &App, page: usize| {
+        let pic = a.fulls.get(&page).map(|f| f.id);
+        pic.is_some() && a.preview.shown.as_ref().map(|f| f.id) == pic
+    };
+    // Nothing on air yet: the first slide is next.
+    run_until(&mut h, "the first slide", |a| shows(a, 0));
+    h.state_mut().command(crate::osc::Command::Go);
+    run_until(&mut h, "the second slide", |a| shows(a, 1));
+    assert_eq!(h.state().on_air.page_now(), Some(0), "the output is apart");
+    run_until(&mut h, "NDI", |_| {
+        let s = crate::ndi::fake::source("Next test");
+        s.sent > s.black && s.size == (1280, 720)
+    });
+    let before = crate::ndi::fake::source("Next test");
+    h.state_mut()
+        .command(crate::osc::Command::Blackout(Some(true)));
+    h.state_mut().show.output.resolution = crate::show::Resolution::Hd1080;
+    run_until(&mut h, "the new size", |_| {
+        crate::ndi::fake::source("Next test").size == (1920, 1080)
+    });
+    wait(&mut h, 300);
+    let s = crate::ndi::fake::source("Next test");
+    assert_eq!(s.black, before.black, "no black: {s:?}");
+    assert_eq!((s.most, s.alive), (1, 1));
+    h.state_mut()
+        .command(crate::osc::Command::Blackout(Some(false)));
+
+    // The window: on its own display, not on the output's or the stage's.
+    assert_eq!(h.state().preview.started.map(|s| s.0), Some(3));
+    for d in [1, 2] {
+        h.state_mut().show.preview.display = Some(d);
+        h.run_steps(2);
+        assert!(h.state().preview.started.is_none(), "display {d}");
+    }
+    h.state_mut().show.preview.display = Some(3);
+    h.state_mut().show.stage.display = Some(3);
+    h.run_steps(2);
+    assert!(h.state().preview.started.is_none());
+    h.state_mut().show.stage.display = None;
+
+    // The name of the output is taken.
+    h.state_mut().show.preview.ndi_name = String::new();
+    assert_eq!(h.state().preview_name(), "Lantern Preview");
+    h.state_mut().show.output.ndi = true;
+    h.state_mut().show.output.ndi_name = "Next test".into();
+    h.state_mut().show.preview.ndi_name = "Next test".into();
+    assert_eq!(h.state().preview_name(), "Next test Preview");
+    h.state_mut().show.output.ndi = false;
+
+    // The settings, saved with the show.
+    h.state_mut().settings_open = true;
+    h.state_mut().settings_tab = super::SettingsTab::Output;
+    h.run_steps(4);
+    assert!(h.query_by_label("send preview as").is_some());
+    shots.take(&mut h, "pv1-settings");
+    h.get_by_label("send preview as").scroll_to_me();
+    h.run_steps(4);
+    shots.take(&mut h, "pv2-settings-scrolled");
+
+    // The end: nothing next.
+    h.state_mut().command(crate::osc::Command::Slide(2));
+    h.run_steps(3);
+    assert!(h.state().preview.shown.is_none());
+    h.state_mut().show.preview.ndi = false;
+    h.run_steps(3);
+    assert!(h.state().preview.sender.is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}

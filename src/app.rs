@@ -170,6 +170,8 @@ pub struct App {
     ndi_error: Option<String>,
     /// The stage display as an NDI source.
     stage_out: stagewin::StageOut,
+    /// The next slide on a display of its own or as an NDI source.
+    preview: preview::PreviewOut,
     selected: Option<usize>,
     install: InstallState,
     office_found: Option<PathBuf>,
@@ -261,6 +263,7 @@ impl App {
             ndi_closing: None,
             ndi_error: None,
             stage_out: stagewin::StageOut::default(),
+            preview: preview::PreviewOut::default(),
             selected: None,
             install: Arc::default(),
             office_found: office::find(),
@@ -2317,6 +2320,7 @@ impl App {
             .small()
             .color(MUTED),
         );
+        self.settings_preview(ui);
     }
 
     fn settings_timecode(&mut self, ui: &mut egui::Ui) {
@@ -3354,6 +3358,7 @@ impl eframe::App for App {
         self.want_pictures();
         self.update_on_air();
         self.update_ndi();
+        self.update_preview();
         self.update_stage_ndi(frame);
         if self.screen == start::Screen::Main {
             self.update_health();
@@ -3409,9 +3414,11 @@ impl eframe::App for App {
             // What a key just did shows in this very frame.
             self.want_pictures();
             self.update_on_air();
+            self.update_preview();
         }
         self.output_window(&ctx);
         self.stage_window(&ctx);
+        self.preview_window(&ctx);
 
         match self.screen {
             start::Screen::Main => self.main_window(ui),
@@ -3605,6 +3612,8 @@ mod health;
 mod logui;
 #[path = "app_onair.rs"]
 mod onair;
+#[path = "app_preview.rs"]
+mod preview;
 #[path = "app_stage.rs"]
 mod stagewin;
 #[path = "app_start.rs"]

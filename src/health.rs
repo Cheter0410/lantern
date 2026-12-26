@@ -78,6 +78,10 @@ pub struct Facts {
     pub sound_in_show: bool,
     /// Stage display chosen.
     pub stage_display: Option<usize>,
+    /// Preview display chosen.
+    pub preview_display: Option<usize>,
+    /// The preview does not go out over NDI.
+    pub preview_ndi_error: Option<String>,
     /// The web remote could not start.
     pub web_error: Option<String>,
 }
@@ -181,6 +185,44 @@ pub fn check(f: &Facts) -> Vec<Issue> {
             Area::Stage,
         ),
         _ => {}
+    }
+    match f.preview_display {
+        Some(d) if missing(d) => add(
+            "preview-missing",
+            Level::Warn,
+            format!("Preview display {} is not connected", d + 1),
+            "The next slide does not show there. Plug it in again or choose another display."
+                .into(),
+            Area::Output,
+        ),
+        Some(d) if f.display == Some(d) || f.more.contains(&d) => add(
+            "preview-on-output",
+            Level::Warn,
+            "Preview on the output's display".into(),
+            "The audience would see the next slide, so the preview is not shown. Choose another \
+             display for it."
+                .into(),
+            Area::Output,
+        ),
+        Some(d) if f.stage_display == Some(d) => add(
+            "preview-on-stage",
+            Level::Warn,
+            "Preview on the stage display".into(),
+            "Both are on the same display; the stage display is shown there, the preview is not. \
+             Choose another display for one of them."
+                .into(),
+            Area::Output,
+        ),
+        _ => {}
+    }
+    if let Some(e) = &f.preview_ndi_error {
+        add(
+            "preview-ndi-error",
+            Level::Warn,
+            "NDI does not send the preview".into(),
+            e.clone(),
+            Area::Output,
+        );
     }
     if let Some(e) = &f.web_error {
         add(
@@ -342,6 +384,8 @@ mod tests {
             audio_status: String::new(),
             sound_in_show: true,
             stage_display: None,
+            preview_display: None,
+            preview_ndi_error: None,
             web_error: None,
         }
     }
@@ -462,6 +506,27 @@ mod tests {
             ..fine()
         };
         assert!(keys(&f).is_empty());
+    }
+
+    #[test]
+    fn preview_display() {
+        let with = |d| Facts {
+            displays: 4,
+            more: vec![2],
+            stage_display: Some(3),
+            preview_display: Some(d),
+            ..fine()
+        };
+        assert!(keys(&with(0)).is_empty());
+        assert_eq!(keys(&with(1)), ["preview-on-output"]);
+        assert_eq!(keys(&with(2)), ["preview-on-output"]);
+        assert_eq!(keys(&with(3)), ["preview-on-stage"]);
+        assert_eq!(keys(&with(7)), ["preview-missing"]);
+        let f = Facts {
+            preview_ndi_error: Some("NDI runtime not found".into()),
+            ..fine()
+        };
+        assert_eq!(keys(&f), ["preview-ndi-error"]);
     }
 
     #[test]

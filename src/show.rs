@@ -248,6 +248,7 @@ pub struct Show {
     /// UDP port for OSC remote control (Show Master, QLab, Companion…).
     pub osc_port: u16,
     pub stage: StageCfg,
+    pub preview: PreviewCfg,
     pub web: WebCfg,
 }
 
@@ -267,6 +268,26 @@ impl Default for WebCfg {
             enabled: false,
             port: 8090,
             pin: String::new(),
+        }
+    }
+}
+
+/// The preview output: the next slide as a plain picture, apart from the output.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct PreviewCfg {
+    /// Display it is on (None: off).
+    pub display: Option<usize>,
+    pub ndi: bool,
+    pub ndi_name: String,
+}
+
+impl Default for PreviewCfg {
+    fn default() -> Self {
+        PreviewCfg {
+            display: None,
+            ndi: false,
+            ndi_name: "Lantern Preview".into(),
         }
     }
 }
@@ -327,6 +348,7 @@ impl Default for Show {
             timecode: TcSettings::default(),
             osc_port: 53_100,
             stage: StageCfg::default(),
+            preview: PreviewCfg::default(),
             web: WebCfg::default(),
         }
     }

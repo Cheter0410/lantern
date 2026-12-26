@@ -77,6 +77,8 @@ impl App {
                 .values()
                 .any(|c| c.as_ref().is_ok_and(|c| c.probe.audio)),
             stage_display: self.show.stage.display,
+            preview_display: self.show.preview.display,
+            preview_ndi_error: self.preview.error.clone().filter(|_| self.show.preview.ndi),
             web_error: self.web.error.as_ref().map(|(_, e)| e.clone()),
         };
         let fresh = self.health.monitor.update(health::check(&facts));

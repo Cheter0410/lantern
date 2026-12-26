@@ -34,6 +34,11 @@ impl OnAir {
         }
     }
 
+    #[cfg(test)]
+    pub fn page_now(&self) -> Option<usize> {
+        self.page
+    }
+
     pub fn moving(&self) -> bool {
         self.waiting || self.mix() < 1.0
     }

@@ -19,6 +19,9 @@ in PowerPoint, Keynote or LibreOffice. Written in Rust (egui), for macOS, Window
 - **Outputs:** full-screen on any display, or on several at once with the same picture (*Also on*);
   pure picture: no cursor, no symbols, no menus. And NDI
   (needs the NDI runtime, e.g. with NDI Tools from ndi.video).
+- **Preview output:** the next slide (what the next GO brings, build steps too) as a plain full picture on a
+  display of its own, as its own NDI source, or both, apart from the output (Settings › Output). A blackout does
+  not touch it; it is never shown on a display of the output.
 - **Test picture:** Settings › Output switches the outputs to a moving test picture in their own
   resolution (geometry, cropping, levels, sharpness, frame counter, clock, timecode, dropped frames
   and delay, smooth motion for judder and tearing); the top bar shows it is on air and turns it off.

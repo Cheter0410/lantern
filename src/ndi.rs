@@ -446,7 +446,7 @@ impl Sender {
     }
 }
 
-/// Sends ready-made pictures (the stage display) as an NDI source: always the newest one, as often
+/// Sends ready-made pictures (the stage display, the preview) as an NDI source: always the newest one, as often
 /// as `fps` says. Without receivers nothing goes over the network.
 pub struct FrameSender {
     thread: Option<Closing>,
@@ -567,6 +567,13 @@ impl FrameSender {
     pub fn set(&self, rgba: Arc<Vec<u8>>) {
         if let Ok(mut g) = self.frame.lock() {
             *g = Some(rgba);
+        }
+    }
+
+    /// Nothing to show: black.
+    pub fn clear(&self) {
+        if let Ok(mut g) = self.frame.lock() {
+            *g = None;
         }
     }
 }

@@ -101,10 +101,15 @@ pub fn parse(doc: &roxmltree::Document) -> Builds {
             });
             if e.attribute("presetID") != Some("1") {
                 all_appear = false;
+                // PowerPoint first makes the shape visible, with a `p:set` of 1 ms: that is not
+                // the length of the effect.
                 let dur = e
                     .descendants()
                     .skip(1)
-                    .filter(|n| n.tag_name().name() == "cTn")
+                    .filter(|n| {
+                        n.tag_name().name() == "cTn"
+                            && !n.ancestors().any(|a| a.tag_name().name() == "set")
+                    })
                     .find_map(|n| n.attribute("dur")?.parse::<f32>().ok())
                     .unwrap_or(500.0);
                 fade = fade.max((dur / 1000.0).clamp(0.2, 1.0));
@@ -602,6 +607,22 @@ mod tests {
             spid: spid.into(),
             paras,
         }
+    }
+
+    /// As PowerPoint writes a fade: made visible first (1 ms), then faded.
+    #[test]
+    fn a_fade_takes_its_own_time_not_that_of_becoming_visible() {
+        let visible = r#"<p:set><p:cBhvr><p:cTn id="90" dur="1" fill="hold"/><p:tgtEl><p:spTgt spid="3"/></p:tgtEl></p:cBhvr></p:set>"#;
+        let x = SLIDE.replacen("<p:animEffect>", &format!("{visible}<p:animEffect>"), 1);
+        assert_ne!(x, SLIDE);
+        let doc = roxmltree::Document::parse(&x).unwrap();
+        let b = parse(&doc);
+        assert!(
+            (b.clicks[0].fade - 0.7).abs() < 1e-6,
+            "{}",
+            b.clicks[0].fade
+        );
+        assert_eq!(b.clicks[1].fade, 0.0, "Appear: at once");
     }
 
     #[test]

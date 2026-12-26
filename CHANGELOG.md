@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.5.0
+
+- **Preview output:** the next slide goes out by itself, apart from the output: full screen on a display of its
+  own, as its own NDI source ("Lantern Preview"), or both. It shows what the next GO brings (the next build, else
+  the next slide), a blackout does not touch it, and after the last slide it is black. Settings › Output.
+- The preview is never shown on a display the audience sees; choosing one by mistake is said in the top bar.
+- Shapes and bullet points that fade in with a click take the time set in PowerPoint (up to one second). They
+  always came within 0.2 seconds.
+
 ## 1.4.1
 
 - **Linux:** runs on Ubuntu 22.04 and newer (and other distributions from glibc 2.31 on), not only on the newest
