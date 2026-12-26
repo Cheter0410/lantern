@@ -205,6 +205,7 @@ pub struct App {
     midi_ports_at: Instant,
     /// The test picture on the outputs.
     test: testpic::TestPicture,
+    output_test: crate::outputtest::OutputTest,
     /// Output level (decaying peak), left and right.
     meter: [f32; 2],
     /// Start screen, setup wizard or the main window.
@@ -288,6 +289,7 @@ impl App {
             midi_ports: Vec::new(),
             midi_ports_at: Instant::now() - Duration::from_secs(10),
             test: testpic::TestPicture::default(),
+            output_test: Default::default(),
             meter: [0.0; 2],
             screen: start::Screen::Start,
             start: start::StartState::default(),
@@ -320,6 +322,7 @@ impl App {
         self.settings.save();
         if on {
             self.selected = None;
+            self.output_test.stop();
         }
     }
 
@@ -729,6 +732,10 @@ impl App {
             Command::First if self.slides.is_empty() => {}
             Command::First => self.goto_by(Some(0), logui::Why::First),
             Command::Reset => self.goto_by(None, logui::Why::Reset),
+            Command::TestPicture(true) if self.live() => {
+                self.note("Test picture asked for over the network: not in Live mode");
+            }
+            Command::TestPicture(on) => self.test.on = on,
             Command::Video(v) => self.video_command(v),
             Command::Stage(c) => self.stage_command(c),
             Command::Blackout(v) => {
@@ -2528,6 +2535,7 @@ impl App {
                     ("/lantern/slide <n>", "show slide n"),
                     ("/lantern/first", "first slide"),
                     ("/lantern/blackout [0|1]", "blackout (no value: toggle)"),
+                    ("/lantern/testpicture [0|1]", "test picture (not in Live)"),
                     (
                         "/lantern/reset",
                         "black before the first slide (also /clear)",

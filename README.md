@@ -46,7 +46,7 @@ in PowerPoint, Keynote or LibreOffice. Written in Rust (egui), for macOS, Window
 - **Frame rate:** by default the highest the display supports (Settings › Output › Frame rate), or a
   fixed rate.
 - **Remote control (OSC, UDP 53100):** `/lantern/go`, `/lantern/back`, `/lantern/slide <n>`,
-  `/lantern/first`, `/lantern/blackout [0|1]`, `/lantern/reset` (or `/clear`); for the live slide's video or sound
+  `/lantern/first`, `/lantern/blackout [0|1]`, `/lantern/testpicture [0|1]` (not in Live), `/lantern/reset` (or `/clear`); for the live slide's video or sound
   `/lantern/video/play`, `/video/pause`, `/video/toggle`, `/video/restart`, `/video/seek <s>`,
   `/video/skip <±s>`; for the stage display `/lantern/stage/message "text"`, `/stage/clear`,
   `/lantern/timer/start`, `/timer/pause`, `/timer/toggle`, `/timer/reset [minutes]`. With 0 as

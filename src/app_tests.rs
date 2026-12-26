@@ -1929,3 +1929,51 @@ fn the_preview_shows_what_go_brings() {
     assert!(h.state().preview.sender.is_none());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The output test: before the show only, and it gives way to Live.
+#[test]
+fn the_output_test_is_blocked_in_live() {
+    use crate::outputtest::What;
+    let dir = temp_dir("output-test");
+    let mut h = show_of(&dir, 2);
+    h.state_mut().settings_open = true;
+    h.state_mut().settings_tab = super::SettingsTab::Audio;
+    h.run_steps(3);
+    h.get_by_label("Test outputs").click();
+    h.run_steps(2);
+    assert_eq!(h.state().output_test.what(), Some(What::All));
+    run_until(&mut h, "the left side", |a| {
+        a.output_test.now() == Some("Front Left")
+    });
+    Shots(std::env::var_os("LANTERN_SHOTS").map(PathBuf::from)).take(&mut h, "output-test");
+    h.get_by_label("Only right").click();
+    run_until(&mut h, "the right side", |a| {
+        a.output_test.now() == Some("Front Right")
+    });
+    // It repeats.
+    wait(&mut h, 2500);
+    assert_eq!(h.state().output_test.what(), Some(What::One(1)));
+    h.state_mut().set_live(true);
+    h.run_steps(2);
+    assert_eq!(h.state().output_test.what(), None);
+    h.state_mut().settings_open = true;
+    h.run_steps(2);
+    if let Some(b) = h.query_by_label("Test outputs") {
+        b.click();
+    }
+    h.run_steps(2);
+    assert_eq!(h.state().output_test.what(), None, "blocked in Live");
+
+    // The test picture from outside: off always, on only before the show.
+    let test = |on| crate::osc::Command::TestPicture(on);
+    h.state_mut().command(test(true));
+    assert!(!h.state().test.on);
+    h.state_mut().set_live(false);
+    h.state_mut().command(test(true));
+    assert!(h.state().test.on);
+    h.state_mut().set_live(true);
+    h.state_mut().command(test(false));
+    assert!(!h.state().test.on);
+    drop(h);
+    let _ = std::fs::remove_dir_all(dir);
+}

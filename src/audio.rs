@@ -99,6 +99,11 @@ impl Voice {
         }
     }
 
+    /// All of it was pushed: leaves the mixer once played.
+    pub fn finish(&self) {
+        self.eof.store(true, Ordering::Relaxed);
+    }
+
     /// Samples waiting to be played.
     pub fn queued(&self) -> usize {
         self.buf.lock().map(|b| b.len()).unwrap_or(0)

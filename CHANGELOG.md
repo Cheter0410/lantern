@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.6.0
+
+- **Output test** (Settings › Audio): a voice says "Front Left" on the left and "Front Right" on the right, each followed
+  by "This is a subwoofer test" and five seconds of brown noise below 100 Hz. *Only left* and *Only right* say the name
+  over and over, to find a speaker. The computer speaks the words once and keeps them for every show. It is for before a
+  rehearsal or show: not available in Live, and it stops when a video plays or Lantern goes Live.
+- **Test picture by OSC:** `/lantern/testpicture 1` and `0`. Show Master 1.12 uses it for its test pictures. It cannot be
+  switched on while Lantern is in Live; switching it off always works.
+
 ## 1.5.0
 
 - **Preview output:** the next slide goes out by itself, apart from the output: full screen on a display of its

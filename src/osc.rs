@@ -3,6 +3,7 @@
 //! `/lantern/go` (or `/lantern/next`), `/lantern/back`, `/lantern/slide <n>`
 //! (from 1), `/lantern/first`, `/lantern/blackout [0|1]` (no argument =
 //! toggle), `/lantern/reset` (back to black before the first slide; `/clear` too).
+//! `/lantern/testpicture [0|1]` (no argument = on; not in Live).
 //! The live slide's video or sound: `/lantern/video/play`, `/video/pause`,
 //! `/video/toggle`, `/video/restart`, `/video/seek <seconds>`,
 //! `/video/skip <seconds, negative = back>`.
@@ -23,6 +24,8 @@ pub enum Command {
     First,
     Blackout(Option<bool>),
     Reset,
+    /// The test picture on the outputs, for before a rehearsal or show.
+    TestPicture(bool),
     Video(VideoCmd),
     Stage(StageCmd),
 }
@@ -122,6 +125,7 @@ pub fn parse(addr: &str, args: &[OscType]) -> Option<Command> {
             (n >= 1.0).then(|| Command::Slide(n as usize - 1))
         }
         "/blackout" => Some(Command::Blackout(number(args).map(|v| v >= 0.5))),
+        "/testpicture" => Some(Command::TestPicture(number(args).is_none_or(|v| v >= 0.5))),
         "/video/play" | "/video/resume" => Some(Command::Video(VideoCmd::Play)),
         "/video/pause" => Some(Command::Video(VideoCmd::Pause)),
         "/video" | "/video/toggle" => Some(Command::Video(VideoCmd::Toggle)),

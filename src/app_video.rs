@@ -165,6 +165,13 @@ impl App {
     pub(super) fn update_video(&mut self, ctx: &egui::Context) {
         self.audio.apply(&self.show.audio);
         self.audio.watch();
+        // Only for before the show: never in Live, never over a video's sound.
+        if self.live() || !self.show.audio.enabled || self.video_sounds() {
+            self.output_test.stop();
+        }
+        if let Some(problem) = self.output_test.update(&self.audio.mixer) {
+            self.note(problem);
+        }
         self.audio.mixer.set_tap(self.ndi.is_some());
         let fade = self.show.audio.fade.max(0.0);
         self.fading.retain(|p| !p.silent());
@@ -577,6 +584,74 @@ impl App {
             .is_some_and(|p| p.is_paused() && !p.ended())
     }
 
+    /// A video or sound plays (or is about to be heard).
+    fn video_sounds(&self) -> bool {
+        (self.video.as_ref())
+            .and_then(|v| v.playing.as_ref())
+            .is_some_and(|p| !p.is_paused() && !p.ended())
+    }
+
+    /// Each output says its name: before a rehearsal or show, never in Live.
+    fn output_test_ui(&mut self, ui: &mut egui::Ui) {
+        use crate::outputtest::What;
+        let why = if self.live() {
+            Some("Not in Live mode")
+        } else if !self.show.audio.enabled {
+            Some("The sound is off")
+        } else if self.video_sounds() {
+            Some("Stop the video first")
+        } else {
+            None
+        };
+        let now = self.output_test.what();
+        let mono = self.show.audio.mono;
+        let mut ask = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.add_enabled_ui(why.is_none(), |ui| {
+                let mut choice = |ui: &mut egui::Ui, icon, text: &str, what: What, hint: &str| {
+                    let on = now == Some(what);
+                    if (ui.add(button(icon, text).selected(on)))
+                        .on_hover_text(hint)
+                        .clicked()
+                    {
+                        ask = Some((!on).then_some(what));
+                    }
+                };
+                choice(
+                    ui,
+                    Icon::Sound,
+                    "Test outputs",
+                    What::All,
+                    "Each output says its name, then a subwoofer test: 5 s of noise below 100 Hz",
+                );
+                if !mono {
+                    let hint = "Says its name over and over, to find the speaker";
+                    choice(ui, Icon::Sound, "Only left", What::One(0), hint);
+                    choice(ui, Icon::Sound, "Only right", What::One(1), hint);
+                }
+            });
+            if now.is_some() && ui.add(button(Icon::Stop, "Stop test")).clicked() {
+                ask = Some(None);
+            }
+            if let Some(w) = why {
+                ui.label(RichText::new(w).color(MUTED));
+            }
+        });
+        if let Some(t) = self.output_test.now() {
+            ui.label(RichText::new(t).strong().color(OK));
+        }
+        match ask {
+            Some(Some(what)) => {
+                let dir = super::settings_file().and_then(|f| Some(f.parent()?.join("speech")));
+                // Tests never speak.
+                let dir = dir.filter(|_| !cfg!(test));
+                (self.output_test).start(what, mono, dir, &self.audio.mixer);
+            }
+            Some(None) => self.output_test.stop(),
+            None => {}
+        }
+    }
+
     /// Settings › Audio.
     pub(super) fn settings_audio(&mut self, ui: &mut egui::Ui) {
         if self.audio_devices_at.elapsed() > Duration::from_secs(3) {
@@ -729,6 +804,8 @@ impl App {
             }
             meter(ui, self.meter, Vec2::new(160.0, 14.0));
         });
+        ui.add_space(4.0);
+        self.output_test_ui(ui);
         ui.add_space(8.0);
         ui.label(
             RichText::new(if self.show.output.ndi {
