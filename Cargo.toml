@@ -2,7 +2,7 @@
 members = [".", "crates/*"]
 
 [workspace.package]
-version = "1.4.0"
+version = "1.4.1"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 rust-version = "1.85"
@@ -57,6 +57,10 @@ qrcodegen = "1.8"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSWindow", "NSResponder", "NSGraphics", "NSScreen", "NSMenu", "NSMenuItem"] }
 objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSGeometry"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Draws the window frame where the desktop leaves it to the program (Ubuntu's GNOME under Wayland).
+winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita"] }
 
 [dev-dependencies]
 egui_kittest = { version = "0.37", features = ["eframe", "wgpu"] }

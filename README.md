@@ -99,6 +99,8 @@ Vizrt NDI AB. Lantern is not a product of Vizrt NDI AB. The NDI runtime has its 
 
 ## Build and install
 
+The ready Linux package runs on Ubuntu 22.04 and newer, and on other distributions with glibc 2.31 or newer.
+
 Linux (no sudo: it goes into `~/.local/share/showtime-suite/apps`, the folder Showtime Suite installs all apps
 into; run it again to update, `./install.sh --uninstall` removes it):
 

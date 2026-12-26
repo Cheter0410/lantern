@@ -134,14 +134,17 @@ cmd_status() {
 # --- Einrichten (nur was fehlt) --------------------------------------------
 setup_linux() {
   local need=()
+  # Linux build against an old glibc (see packaging/build-on-linux.sh)
+  command -v zig >/dev/null 2>&1 || need+=(zig)
+  command -v cargo-zigbuild >/dev/null 2>&1 || need+=(cargo-zigbuild)
   if [ -z "${SKIP_WINDOWS:-}" ]; then
     command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1 || need+=(mingw-w64-gcc)
     command -v wine >/dev/null 2>&1 || command -v wine64 >/dev/null 2>&1 || need+=(wine)
   fi
   if [ ${#need[@]} -gt 0 ]; then
-    command -v pacman >/dev/null 2>&1 || ui_fail "Für den Windows-Bau fehlen: ${need[*]}"
+    command -v pacman >/dev/null 2>&1 || ui_fail "Zum Bauen fehlen: ${need[*]}"
     ui_sudo
-    ui_run "Werkzeuge für Windows installieren (${need[*]})" sudo pacman -S --needed --noconfirm "${need[@]}"
+    ui_run "Werkzeuge zum Bauen installieren (${need[*]})" sudo pacman -S --needed --noconfirm "${need[@]}"
   fi
   if [ -z "${SKIP_WINDOWS:-}" ]; then
     rustup target list --installed 2>/dev/null | grep -qx x86_64-pc-windows-gnu ||

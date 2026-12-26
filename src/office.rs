@@ -68,6 +68,15 @@ pub fn find() -> Option<PathBuf> {
     c.into_iter().find(|p| p.is_file())
 }
 
+/// Where LibreOffice works. A snap (Ubuntu's App Center) may not read hidden folders such as
+/// `~/.cache`, only its own.
+fn work_root(soffice: &Path, home: Option<PathBuf>) -> PathBuf {
+    match home {
+        Some(h) if soffice.starts_with("/snap") => h.join("snap/libreoffice/common/lantern"),
+        _ => cache_root(),
+    }
+}
+
 /// `file:///...` URL of a path (for LibreOffice's -env: option).
 fn file_url(p: &Path) -> String {
     let s = p.display().to_string().replace('\\', "/");
@@ -115,15 +124,20 @@ pub fn to_pdf(pptx: &Path, status: &dyn Fn(String)) -> Result<PathBuf, String> {
         return Ok(pdf);
     }
     let soffice = find().ok_or("LibreOffice is not installed.")?;
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let root = work_root(&soffice, dirs::home_dir());
+    let work = root.join("decks").join(&key);
+    for d in [&dir, &work] {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    let made = work.join("deck.pdf");
     let ext = pptx
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("pptx")
         .to_lowercase();
-    let input = dir.join(format!("deck.{ext}"));
+    let input = work.join(format!("deck.{ext}"));
     std::fs::copy(pptx, &input).map_err(|e| format!("{}: {e}", pptx.display()))?;
-    let profile = file_url(&cache_root().join("libreoffice-profile"));
+    let profile = file_url(&root.join("libreoffice-profile"));
     // Full-quality pictures; older LibreOffice versions don't know the
     // options and get a second try without them.
     let filters = [
@@ -144,7 +158,7 @@ pub fn to_pdf(pptx: &Path, status: &dyn Fn(String)) -> Result<PathBuf, String> {
                 filter,
                 "--outdir",
             ])
-            .arg(&dir)
+            .arg(&work)
             .arg(&input)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -174,8 +188,12 @@ pub fn to_pdf(pptx: &Path, status: &dyn Fn(String)) -> Result<PathBuf, String> {
         if let Ok(out) = child.wait_with_output() {
             last = String::from_utf8_lossy(&out.stderr).trim().to_string();
         }
-        if pdf.is_file() {
+        if made.is_file() {
             let _ = std::fs::remove_file(&input);
+            if made != pdf {
+                std::fs::copy(&made, &pdf).map_err(|e| e.to_string())?;
+                let _ = std::fs::remove_dir_all(&work);
+            }
             return Ok(pdf);
         }
     }
@@ -444,6 +462,19 @@ mod tests {
     fn file_urls() {
         assert_eq!(file_url(Path::new("/a b/c")), "file:///a%20b/c");
         assert_eq!(file_url(Path::new("C:\\Users\\x")), "file:///C:/Users/x");
+    }
+
+    #[test]
+    fn a_snap_works_in_its_own_folder() {
+        let home = || Some(PathBuf::from("/home/x"));
+        assert_eq!(
+            work_root(Path::new("/snap/bin/libreoffice"), home()),
+            Path::new("/home/x/snap/libreoffice/common/lantern")
+        );
+        assert_eq!(
+            work_root(Path::new("/usr/bin/soffice"), home()),
+            cache_root()
+        );
     }
 
     #[test]

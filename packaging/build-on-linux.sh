@@ -23,8 +23,25 @@ else
   [ -n "$key" ] && mkdir -p target/.tested && touch "target/.tested/$key"
 fi
 
-ui_run "Linux-Programm" cargo build --release --locked
-BIN=target/release/lantern
+# Linux: built against an old glibc (cargo-zigbuild), so the program also runs on
+# distributions older than this Arch PC (Ubuntu from 20.04 on). A plain cargo build links
+# against the newest glibc here, and the result refuses to start anywhere older.
+GLIBC_MIN=${GLIBC_MIN:-2.31}
+LINUX_OUT=target/x86_64-unknown-linux-gnu/release
+# libasound of this PC wants a newer glibc than GLIBC_MIN; that is fine, the user's own libasound is loaded.
+# glibc_check below makes sure that the program itself needs nothing newer.
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-Wl,--allow-shlib-undefined"
+ui_run "Linux-Programm (glibc $GLIBC_MIN)" cargo zigbuild --release --locked --target "x86_64-unknown-linux-gnu.$GLIBC_MIN"
+glibc_check() {
+  local newest f
+  for f in "$@"; do
+    newest=$(objdump -T "$f" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -n 1)
+    [ "$(printf '%s\n%s\n' "$newest" "$GLIBC_MIN" | sort -V | tail -n 1)" = "$GLIBC_MIN" ] ||
+      { echo "$f needs glibc $newest, allowed is $GLIBC_MIN"; return 1; }
+  done
+}
+BIN=$LINUX_OUT/lantern
+ui_run "Linux-Programm läuft ab glibc $GLIBC_MIN" glibc_check "$BIN"
 ui_run "FFmpeg für Linux" packaging/fetch-ffmpeg.sh linux-x86_64 target/ffmpeg/linux-out
 KEY="$V-$(ui_fingerprint "$BIN" target/ffmpeg/linux-out/ffmpeg)"
 NAME="lantern-$V-linux-x86_64"

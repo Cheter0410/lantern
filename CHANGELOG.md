@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4.1
+
+- **Linux:** runs on Ubuntu 22.04 and newer (and other distributions from glibc 2.31 on), not only on the newest
+  ones like Arch.
+- On desktops that leave the window frame to the program (Ubuntu's GNOME under Wayland) the window has a proper
+  title bar with its name and the usual buttons.
+- LibreOffice from Ubuntu's App Center (a snap) can convert presentations. It may not read Lantern's cache
+  folder, so the slides are converted in the folder that belongs to it.
+
 ## 1.4.0
 
 - Pictures (PNG, JPEG, WebP, BMP, GIF) open like a presentation: a show of one slide. Photos stand the way
