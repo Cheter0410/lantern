@@ -506,7 +506,8 @@ fn side(
     if let Some(f) = t.frame {
         let outside = f[0] < 0.0 || f[1] < 0.0 || f[2] > w || f[3] > h;
         cut_off = f[2] - f[0] > w || f[3] - f[1] > h;
-        if outside && (upright || t.turn == 0.0) {
+        // One larger than the slide stays: the page then has the part that is on the slide.
+        if outside && !cut_off && (upright || t.turn == 0.0) {
             // Into the middle of the page, where all of it shows.
             let at = ((w - (f[2] - f[0])) / 2.0, (h - (f[3] - f[1])) / 2.0);
             off = Some((at.0.round() as i64, at.1.round() as i64));
