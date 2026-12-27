@@ -63,7 +63,9 @@ impl Click {
     /// More than a plain fade of the whole picture.
     pub fn moves(&self) -> bool {
         let still = |e: &Effect| matches!(e.fx, ObjFx::Appear | ObjFx::Fade);
-        !self.acts.is_empty() || self.effects.iter().any(|e| !still(e) || e.start > 0.02)
+        !self.acts.is_empty()
+            || self.paints.iter().any(|(_, p)| p.letters || !p.stays)
+            || self.effects.iter().any(|e| !still(e) || e.start > 0.02)
     }
 }
 
@@ -500,9 +502,55 @@ pub(crate) fn apply(xml: &str, mut edits: Vec<(Range<usize>, String)>) -> String
 }
 
 /// The slide after `step` clicks.
-fn page(xml: &str, b: &Builds, step: usize, size: (u64, u64)) -> Result<Vec<u8>, String> {
+/// `veiled`: what is see-through is left out (it is laid over the page when it is drawn).
+fn page(
+    xml: &str,
+    b: &Builds,
+    step: usize,
+    size: (u64, u64),
+    veiled: bool,
+) -> Result<Vec<u8>, String> {
     let xml = styled(xml, &b.looks_at(step), size)?;
-    Ok(variant(&xml, &b.hidden_at(step))?.into_bytes())
+    let mut hidden = b.hidden_at(step);
+    if veiled {
+        hidden.extend(b.veils_at(step).into_iter().map(|(t, _)| t));
+    }
+    Ok(variant(&xml, &hidden)?.into_bytes())
+}
+
+/// The pages for what is see-through at a step: for each strength the slide with only the
+/// shapes that have it.
+fn veil_pages(
+    part: &str,
+    xml: &str,
+    b: &Builds,
+    step: usize,
+    size: (u64, u64),
+    pages: &mut Pages,
+) -> Result<Vec<(usize, f32)>, String> {
+    let veils = b.veils_at(step);
+    let mut strengths: Vec<f32> = Vec::new();
+    for (_, a) in veils.iter().filter(|(_, a)| *a > 0.001) {
+        if !strengths.contains(a) {
+            strengths.push(*a);
+        }
+    }
+    if strengths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let xml = styled(xml, &b.looks_at(step), size)?;
+    let mut out = Vec::new();
+    for s in strengths {
+        let mut hidden = b.hidden_at(step);
+        hidden.extend(
+            veils
+                .iter()
+                .filter(|(_, a)| *a != s)
+                .map(|(t, _)| t.clone()),
+        );
+        out.push((pages.add(part, variant(&xml, &hidden)?), s));
+    }
+    Ok(out)
 }
 
 /// The slide with `hidden` left out or invisible, without its animations.
@@ -627,6 +675,9 @@ impl Seen {
     }
 }
 
+/// For a page: the pages that have its see-through shapes too, and how much of them shows.
+pub type Veils = HashMap<usize, Vec<(usize, f32)>>;
+
 /// What the copy of the presentation holds.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Copy {
@@ -634,11 +685,15 @@ pub struct Copy {
     pub slides: Vec<SlidePlan>,
     /// Pages after those of the slides, for things that move.
     pub extra: usize,
+    /// Pages of the PDF with something see-through on them.
+    pub veils: Veils,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SlidePlan {
     pub steps: usize,
+    /// What is see-through at a step: extra pages (`veil_pages`).
+    veils: Vec<(usize, Vec<(usize, f32)>)>,
     /// The motion of each step (none: a fade).
     pub builds: Vec<Option<BuildPlan>>,
     pub morph: Option<MorphPlan>,
@@ -722,6 +777,9 @@ pub fn expand(pptx: &Path, to: &Path, motion: bool) -> Result<Copy, String> {
     };
     // The slide before, for Morph: part, text, relationships, and what is hidden at its end.
     let mut before: Option<Seen> = None;
+    // Where each slide begins in the PDF, and its number in `plans`.
+    let mut starts: Vec<(usize, usize)> = Vec::new();
+    let mut page_no = 0;
     let mut new_ids: Vec<(Range<usize>, String)> = Vec::new();
     let mut new_rels = String::new();
     let mut new_types = String::new();
@@ -742,7 +800,11 @@ pub fn expand(pptx: &Path, to: &Path, motion: bool) -> Result<Copy, String> {
         }
         let b = parse(&doc);
         let own = targets(&text(&files, &crate::pptx::rels_of(part)).unwrap_or_default());
-        let xml = if b.clicks.iter().any(|c| c.acts.iter().any(|a| a.1.stays)) {
+        let xml = if b
+            .clicks
+            .iter()
+            .any(|c| (c.acts.iter()).any(|(_, a)| a.stays || a.endless()))
+        {
             // What the layout says about the shapes that move.
             let other = |part: &str, rels: &HashMap<String, String>, what: &str| {
                 let t = rels.values().find(|t| t.contains(what))?;
@@ -763,6 +825,8 @@ pub fn expand(pptx: &Path, to: &Path, motion: bool) -> Result<Copy, String> {
             steps: b.steps(),
             ..SlidePlan::default()
         };
+        starts.push((page_no, plans.len()));
+        page_no += b.steps() + 1;
         let now = Seen {
             part: part.clone(),
             rels: own,
@@ -782,23 +846,32 @@ pub fn expand(pptx: &Path, to: &Path, motion: bool) -> Result<Copy, String> {
                 plan.morph = plan_morph(&a.slide(), &new, size, &mut pages);
             }
             plan.builds = plan_builds(part, &xml, &b, size, &mut pages);
+            for k in 1..=b.steps() {
+                let v = veil_pages(part, &xml, &b, k, size, &mut pages)?;
+                if !b.veils_at(k).is_empty() {
+                    plan.veils.push((k, v));
+                }
+            }
         }
+        let veiled = |k: usize| plan.veils.iter().any(|(s, _)| *s == k);
+        let veiled: Vec<bool> = (0..=b.steps()).map(veiled).collect();
         plan.builds.resize(b.steps(), None);
         plans.push(plan);
-        before = Some(now);
+        // Morph knows no see-through shapes: the slide after them fades.
+        before = b.veils_at(b.steps()).is_empty().then_some(now);
         if b.steps() == 0 {
             continue;
         }
-        put(&mut files, part, page(&xml, &b, 0, size)?);
+        put(&mut files, part, page(&xml, &b, 0, size, false)?);
         let stem = part.trim_end_matches(".xml");
         let rels = text(&files, &crate::pptx::rels_of(part)).unwrap_or_default();
         let rels = without_notes(rels);
         let id_text = &pres[range.clone()];
         let mut insert = String::new();
-        for k in 1..=b.steps() {
+        for (k, veiled) in veiled.into_iter().enumerate().skip(1) {
             n += 1;
             let new_part = format!("{stem}-build{k}.xml");
-            put(&mut files, &new_part, page(&xml, &b, k, size)?);
+            put(&mut files, &new_part, page(&xml, &b, k, size, veiled)?);
             put(
                 &mut files,
                 &crate::pptx::rels_of(&new_part),
@@ -848,8 +921,16 @@ pub fn expand(pptx: &Path, to: &Path, motion: bool) -> Result<Copy, String> {
             None => new_ids.push((range.end..range.end, insert)),
         }
     }
+    let mut veils = Veils::new();
+    for (first, n) in starts {
+        for (k, v) in plans.get(n).into_iter().flat_map(|p| &p.veils) {
+            let v = v.iter().map(|(p, a)| (page_no + p, *a)).collect();
+            veils.insert(first + k, v);
+        }
+    }
     let copy = Copy {
         slides: plans,
+        veils,
         extra: pages.0.len(),
     };
     if n == 0 {

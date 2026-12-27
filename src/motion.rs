@@ -311,6 +311,8 @@ pub struct Motion {
     pub len: f32,
     /// Where the slide is on the output (bars beside it): shapes show only there.
     pub area: [f32; 4],
+    /// Something goes on moving after `len`: [`Motion::frame`] takes more than 1.
+    pub endless: bool,
 }
 
 /// What is on a triangle.
@@ -824,6 +826,7 @@ fn posed(m: &Mover, part: &mut Part, r: [f32; 4], now: f32, area: [f32; 4], aspe
             cx + dx + (x * cos - y * sin) / aspect,
             cy + dy + x * sin + y * cos,
         ];
+        c.a *= pose.alpha;
     }
     seen
 }
@@ -842,7 +845,7 @@ impl Motion {
     /// The picture at `t` (0: begins, 1: done), back to front, on black. `aspect`: width by
     /// height of the output.
     pub fn frame(&self, t: f32, aspect: f32) -> Vec<Part> {
-        let t = t.clamp(0.0, 1.0);
+        let t = t.clamp(0.0, if self.endless { f32::MAX } else { 1.0 });
         let rect_of = |i: usize| self.pics.get(i).map_or(FULL, |p| p.rect);
         match &self.kind {
             Kind::Slide(fx) => slide_frame(*fx, t, aspect),
@@ -1250,6 +1253,7 @@ mod tests {
             pics: Vec::new(),
             len: 1.0,
             area: FULL,
+            endless: false,
         }
     }
 
@@ -1341,6 +1345,7 @@ mod tests {
             pics: vec![sprite()],
             len: 1.0,
             area: FULL,
+            endless: false,
         };
         let green = |p: &[u8]| {
             (0..60)
@@ -1390,6 +1395,7 @@ mod tests {
                 pics: vec![sprite()],
                 len: 1.0,
                 area: FULL,
+                endless: false,
             };
             let p = shot(&m, 1.0, 100, 60);
             for (x, y) in [(40, 24), (59, 24), (40, 35), (59, 35), (50, 30)] {
@@ -1425,6 +1431,7 @@ mod tests {
             pics: vec![sprite(), white],
             len: 1.0,
             area: FULL,
+            endless: false,
         };
         let p = shot(&m, 0.5, 100, 60);
         // In the middle, upright (over 360 degrees, not the long way round).

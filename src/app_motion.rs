@@ -21,6 +21,13 @@ pub(super) struct Moving {
     tex: Vec<TextureHandle>,
 }
 
+impl Moving {
+    /// It has a slide of its own below what moves, and does not need the picture before.
+    pub fn on_base(&self) -> bool {
+        matches!(self.motion.kind, Moves::Build { base: Some(_), .. })
+    }
+}
+
 /// More pixels than this in the shapes of one motion: a fade (it would fill the memory).
 const MAX_PIXELS: u64 = 64_000_000;
 
@@ -86,6 +93,26 @@ impl App {
         self.ahead(self.player.current.map(|c| (c, self.player.step)))
     }
 
+    /// The plan of the step shown when something in it moves without end, and its slide.
+    pub(super) fn endless_now(&self) -> Option<(&BuildPlan, usize)> {
+        let (slide, step) = (self.player.current?, self.player.step);
+        if step == 0 || self.live_page() != self.on_air.page_now() {
+            return None;
+        }
+        match self.plan_for((slide, step))? {
+            Plan::Build(b) if b.endless() => Some((b, slide)),
+            _ => None,
+        }
+    }
+
+    /// What it needs, until it moves.
+    pub(super) fn endless_pending(&self) -> Ahead {
+        if self.on_air.motion.is_some() || self.endless_now().is_none() {
+            return Ahead::default();
+        }
+        self.ahead(self.player.current.map(|c| (c, self.player.step)))
+    }
+
     /// What the next GO needs, and the one after it.
     pub(super) fn motions_ahead(&self) -> (Ahead, Ahead) {
         let next = self.coming_cue();
@@ -120,7 +147,14 @@ impl App {
             let (area, len) = (self.slide_area(cue.0), p.fade);
             let extra = self.extra_of(cue.0);
             match self.plan_for(cue) {
-                Some(Plan::Build(b)) => return self.build_motion(b, area, extra),
+                Some(Plan::Build(b)) => {
+                    let zero = if self.on_air.waiting {
+                        Instant::now()
+                    } else {
+                        p.since
+                    };
+                    return self.build_motion(b, area, extra, zero);
+                }
                 Some(Plan::Morph(m)) => {
                     if let Some(m) = self.morph_motion(m, area, len, extra) {
                         return Some(m);
@@ -136,13 +170,14 @@ impl App {
                 pics: Vec::new(),
                 len: p.fade,
                 area: FULL,
+                endless: false,
             }),
             tex: Vec::new(),
         })
     }
 
     /// Where the slide is on the output, in parts of it (bars beside it).
-    fn slide_area(&self, slide: usize) -> [f32; 4] {
+    pub(super) fn slide_area(&self, slide: usize) -> [f32; 4] {
         let (w, h) = self.output_size();
         let aspect = self.aspect_of(slide);
         let (_, ox, oy) = deck::fit(aspect * 1000.0, 1000.0, w, h);
@@ -150,7 +185,14 @@ impl App {
         [x, y, 1.0 - x, 1.0 - y]
     }
 
-    fn build_motion(&self, b: &BuildPlan, area: [f32; 4], extra: usize) -> Option<Moving> {
+    /// `zero`: when the click came.
+    pub(super) fn build_motion(
+        &self,
+        b: &BuildPlan,
+        area: [f32; 4],
+        extra: usize,
+        zero: Instant,
+    ) -> Option<Moving> {
         let mut c = Collect::new(self, extra);
         let base = match b.base {
             Some(p) => Some(c.slide(p)?),
@@ -159,8 +201,16 @@ impl App {
         let mut movers = b.movers.clone();
         for m in &mut movers {
             m.pic = c.shape(m.pic)?.0;
+            // What moves since an earlier step goes on where it is.
+            for a in m.acts.iter_mut().filter(|a| a.from > 0) {
+                a.start -= self.on_air.runs(a.from, zero);
+            }
         }
-        c.moving(Moves::Build { base, movers }, b.len, area)
+        let mut m = c.moving(Moves::Build { base, movers }, b.len, area)?;
+        if b.endless() {
+            Arc::make_mut(&mut m.motion).endless = true;
+        }
+        Some(m)
     }
 
     fn morph_motion(
@@ -336,6 +386,7 @@ impl<'a> Collect<'a> {
                 pics: self.pics,
                 len,
                 area,
+                endless: false,
             }),
             tex: self.tex,
         })
@@ -355,8 +406,17 @@ pub(super) fn paint_on_air(
     prev_video: Option<&video::Overlay>,
     cur_video: Option<&video::Overlay>,
 ) {
-    let (Some(m), Some(shown)) = (moving.filter(|_| mix < 1.0), cur) else {
-        paint_output(p, rect, prev, cur, mix, black, prev_video, cur_video);
+    let (Some(m), Some(shown)) = (moving.filter(|m| mix < 1.0 || m.motion.endless), cur) else {
+        paint_output(
+            p,
+            rect,
+            prev,
+            cur,
+            mix.min(1.0),
+            black,
+            prev_video,
+            cur_video,
+        );
         return;
     };
     p.rect_filled(rect, 0.0, Color32::BLACK);

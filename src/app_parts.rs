@@ -52,10 +52,11 @@ fn read(path: &Path, say: &dyn Fn(String), wake: &egui::Context) -> Result<Loade
         let deck = Deck::open_picture(&bytes(path)?, move || c.request_repaint())?;
         return Ok(done(None, deck, Vec::new()));
     }
-    let open = |pdf: &Path| {
+    let open = |pdf: &Path, veils: builds::Veils| {
         let c = wake.clone();
-        Deck::open(bytes(pdf)?, move || c.request_repaint())
+        Deck::open_with(bytes(pdf)?, veils, move || c.request_repaint())
     };
+    let none = builds::Veils::new;
     // The date before reading: a change while it is read is noticed.
     let at = mtime(path);
     let mut info = if has_ext(path, "pptx") {
@@ -82,8 +83,8 @@ fn read(path: &Path, say: &dyn Fn(String), wake: &egui::Context) -> Result<Loade
     }
     let deck = match made {
         Some(d) => d?,
-        None if has_ext(path, "pdf") => open(path)?,
-        None => open(&office::to_pdf(path, say)?)?,
+        None if has_ext(path, "pdf") => open(path, none())?,
+        None => open(&office::to_pdf(path, say)?, none())?,
     };
     let clips = match &info {
         Some(i) => video::prepare_clips(path, i, say),
@@ -102,12 +103,14 @@ fn expanded(
     info: &mut pptx::Info,
     motion: bool,
     say: &dyn Fn(String),
-    open: &dyn Fn(&Path) -> Result<Deck, String>,
+    open: &dyn Fn(&Path, builds::Veils) -> Result<Deck, String>,
 ) -> Option<Result<Deck, String>> {
     let f = office::fingerprint(path).ok()?;
     let copy = office::cache_dir().join("builds").join(format!("{f}.pptx"));
-    info.planned(builds::expand(path, &copy, motion).ok()?);
-    let deck = office::to_pdf(&copy, say).and_then(|p| open(&p));
+    let mut made = builds::expand(path, &copy, motion).ok()?;
+    let veils = std::mem::take(&mut made.veils);
+    info.planned(made);
+    let deck = office::to_pdf(&copy, say).and_then(|p| open(&p, veils));
     let visible = info.slides.iter().filter(|s| !s.hidden);
     let pages = visible.map(|s| s.builds.len() + 1).sum::<usize>() + info.extra;
     Some(match deck {

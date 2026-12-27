@@ -651,6 +651,7 @@ impl App {
         // What moves with the next GO and the one after it.
         let (moving, later) = self.motions_ahead();
         let now = self.motion_pending();
+        let endless = self.endless_pending();
         let Some(deck) = &self.deck else { return };
         let mut want: Vec<usize> = Vec::new();
         want.extend(self.live_page());
@@ -658,6 +659,7 @@ impl App {
         want.extend(self.cue_page(self.coming_cue()));
         want.extend(self.cue_page(self.next_cue()));
         want.extend(moving.pages.iter().copied());
+        want.extend(endless.pages.iter().copied());
         // The shapes come after these.
         let urgent = want.len();
         want.extend(self.next_index().map(|n| self.page_at(n, 0)));
@@ -683,7 +685,11 @@ impl App {
         want.extend(later.pages.iter().copied());
         // In this order: the slide jumped to first.
         let mut jobs: Vec<(usize, Kind)> = want.iter().map(|p| (*p, Kind::Full)).collect();
-        let shapes = moving.shapes.iter().map(|p| (*p, Kind::Shape));
+        let shapes = moving
+            .shapes
+            .iter()
+            .chain(&endless.shapes)
+            .map(|p| (*p, Kind::Shape));
         jobs.splice(urgent..urgent, shapes);
         jobs.extend(later.shapes.iter().map(|p| (*p, Kind::Shape)));
         jobs.retain(|(p, kind)| {
@@ -702,7 +708,7 @@ impl App {
             self.fulls
                 .retain(|p, _| want.contains(p) || now.pages.contains(p));
         }
-        let wanted = [&now, &moving, &later];
+        let wanted = [&now, &moving, &later, &endless];
         self.shapes
             .retain(|p, _| wanted.iter().any(|a| a.shapes.contains(p)));
     }
@@ -1026,7 +1032,7 @@ impl App {
             self.on_air.prev.as_ref().map(|f| f.tex.clone()),
             self.on_air.cur.as_ref().map(|f| f.tex.clone()),
         );
-        let (mut mix, mut black) = (self.on_air.mix(), self.player.black_level());
+        let (mut mix, mut black) = (self.on_air.time(), self.player.black_level());
         let motion = self
             .on_air
             .motion
@@ -1711,7 +1717,7 @@ impl App {
                         self.on_air.motion.as_ref(),
                         self.on_air.prev.as_ref().map(|f| &f.tex),
                         self.on_air.cur.as_ref().map(|f| &f.tex),
-                        self.on_air.mix(),
+                        self.on_air.time(),
                         0.0,
                         pv,
                         cv,
@@ -3474,7 +3480,7 @@ impl eframe::App for App {
         }
         self.receive_pictures(ctx);
         self.want_pictures();
-        self.update_on_air();
+        self.update_on_air(ctx);
         self.update_graphics(ctx);
         self.update_ndi();
         self.update_preview();
@@ -3495,7 +3501,7 @@ impl eframe::App for App {
         let web_port = self.web.server.as_ref().map(|w| w.port).filter(|p| *p != 0);
         self.net.update(osc_port, rtp, web_port);
 
-        if self.player.animating() || self.on_air.mix() < 1.0 {
+        if self.player.animating() || self.on_air.mix() < 1.0 || self.on_air.endless() {
             ctx.request_repaint();
         } else {
             ctx.request_repaint_after(Duration::from_millis(
@@ -3532,7 +3538,7 @@ impl eframe::App for App {
             self.close_question(&ctx);
             // What a key just did shows in this very frame.
             self.want_pictures();
-            self.update_on_air();
+            self.update_on_air(&ctx);
             self.update_preview();
         }
         self.output_window(&ctx);
@@ -3555,7 +3561,7 @@ impl eframe::App for App {
             }
         }
         // GO in this frame: go on at once.
-        if self.player.animating() || self.on_air.moving() {
+        if self.player.animating() || self.on_air.moving() || self.on_air.endless() {
             ctx.request_repaint();
         }
     }

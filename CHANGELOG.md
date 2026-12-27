@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.11.0
+
+- **Transparency** from PowerPoint's emphasis: shapes and paragraphs become see-through as a whole and stay so on the
+  steps after it, on the outputs, in the list and over NDI.
+- **Bold, italic and underline** as emphasis, also letter by letter or only for a moment.
+- **Animations repeated without end** go on while the slide is on: past the next clicks, or only until the next one if
+  PowerPoint has it so. They played once before. When the slide goes, they stop where they are.
+- An effect of several parts that is repeated (teeter) keeps its order.
+- Blink: the shape is gone first and then comes back, as in PowerPoint.
+
 ## 1.10.0
 
 - **More animations from PowerPoint:** motion paths, and emphasis: grow and shrink, spin, pulse, teeter, blink, and a new

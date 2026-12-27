@@ -18,6 +18,8 @@ pub struct Pose {
     pub size: [f32; 2],
     /// Degrees, clockwise.
     pub turn: f32,
+    /// How much of it shows: 1 all, 0 nothing.
+    pub alpha: f32,
 }
 
 impl Default for Pose {
@@ -26,6 +28,7 @@ impl Default for Pose {
             at: [0.0; 2],
             size: [1.0; 2],
             turn: 0.0,
+            alpha: 1.0,
         }
     }
 }
@@ -36,8 +39,12 @@ pub enum Change {
     Path(Vec<[f32; 2]>),
     Size([f32; 2]),
     Turn(f32),
-    /// Gone for the second half of the time.
+    /// Gone for the first half of the time.
     Blink,
+    /// See-through from now on: this much of it shows.
+    Alpha(f32),
+    /// Not there.
+    Hide,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -50,18 +57,59 @@ pub struct Act {
     pub ease: [f32; 2],
     /// Back the same way.
     pub back: bool,
+    /// How often; without end: infinite.
     pub times: f32,
+    /// Seconds from one time to the next, when the whole effect is repeated and this is only a
+    /// part of it (0: one follows the other), and how far into the effect this part begins.
+    pub every: f32,
+    pub wait: f32,
     /// It stays as it is at the end.
     pub stays: bool,
+    /// Without end, but only until the next click.
+    pub till_next: bool,
+    /// The step it began with, when that was an earlier one (from 1; 0: this one). `start`
+    /// then counts from there.
+    pub from: usize,
+}
+
+impl Default for Act {
+    fn default() -> Self {
+        Act {
+            change: Change::Hide,
+            start: 0.0,
+            len: 0.001,
+            ease: [0.0; 2],
+            back: false,
+            times: 1.0,
+            every: 0.0,
+            wait: 0.0,
+            stays: false,
+            till_next: false,
+            from: 0,
+        }
+    }
 }
 
 impl Act {
+    /// When it is over (for one without end: when it has begun).
     pub fn end(&self) -> f32 {
-        self.start + self.once() * self.times
+        if self.endless() {
+            return self.start + 0.05;
+        }
+        self.start - self.wait + self.round() * self.times
+    }
+
+    pub fn endless(&self) -> bool {
+        self.times.is_infinite()
     }
 
     fn once(&self) -> f32 {
         self.len.max(0.001) * if self.back { 2.0 } else { 1.0 }
+    }
+
+    /// Seconds from one time to the next.
+    fn round(&self) -> f32 {
+        self.every.max(self.wait + self.once())
     }
 
     /// Change `p` as it is at `now`; false: not to see now.
@@ -70,13 +118,20 @@ impl Act {
         if t < 0.0 {
             return true;
         }
-        let k = if t >= self.once() * self.times {
+        let mut over = false;
+        let k = if t + self.wait >= self.round() * self.times {
             if !self.stays {
                 return true;
             }
+            over = true;
             1.0
         } else {
-            let k = (t % self.once()) / self.len.max(0.001);
+            // Within this time round; before its part of the effect: nothing yet.
+            let t = (t + self.wait) % self.round() - self.wait;
+            if t < 0.0 {
+                return true;
+            }
+            let k = (t / self.len.max(0.001)).min(self.once() / self.len.max(0.001));
             ease(if k > 1.0 { 2.0 - k } else { k }, self.ease)
         };
         match &self.change {
@@ -87,7 +142,9 @@ impl Act {
                 }
             }
             Change::Turn(d) => p.turn += d * k,
-            Change::Blink => return k < 0.5,
+            Change::Blink => return over || k >= 0.5,
+            Change::Alpha(a) => p.alpha = *a,
+            Change::Hide => return false,
         }
         true
     }
@@ -192,9 +249,20 @@ pub enum Place {
     Fill,
     Text,
     Line,
+    // Of the letters; the colour is "1" or "0".
+    Bold,
+    Italic,
+    Underline,
 }
 
-/// A new colour, for good.
+impl Place {
+    /// Of the letters, without a colour.
+    pub fn mark(self) -> bool {
+        matches!(self, Place::Bold | Place::Italic | Place::Underline)
+    }
+}
+
+/// A new colour, or other letters.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Paint {
     pub place: Place,
@@ -202,15 +270,176 @@ pub struct Paint {
     pub color: String,
     pub start: f32,
     pub len: f32,
+    /// For good (else only for its time).
+    pub stays: bool,
+    /// Letter by letter, from the left.
+    pub letters: bool,
+}
+
+/// How long an effect takes that goes from letter to letter (or word to word).
+fn by_letters(e: Node) -> Option<f32> {
+    let it = named(e, "iterate")?;
+    let words = match it.attribute("type")? {
+        "lt" => false,
+        "wd" => true,
+        _ => return None,
+    };
+    let num = |n: Node| n.attribute("val")?.parse::<f32>().ok();
+    let gap = match (named(it, "tmAbs"), named(it, "tmPct")) {
+        (Some(n), _) => num(n)?,
+        // Of the time of one letter.
+        (_, Some(n)) => num(n)? / 100_000.0 * 500.0,
+        _ => return None,
+    };
+    let tgt = e.descendants().find(|n| n.tag_name().name() == "spTgt")?;
+    let range = tgt.descendants().find(|n| n.tag_name().name() == "pRg");
+    let range = range.and_then(|r| {
+        let v = |a: &str| r.attribute(a)?.parse::<usize>().ok();
+        Some(v("st")?..=v("end")?)
+    });
+    let body = named(shape(e.document(), tgt.attribute("spid")?)?, "txBody")?;
+    let text: String = body
+        .children()
+        .filter(|n| n.tag_name().name() == "p")
+        .enumerate()
+        .filter(|(i, _)| range.as_ref().is_none_or(|r| r.contains(i)))
+        .flat_map(|(_, p)| p.descendants())
+        .filter(|n| n.tag_name().name() == "t")
+        .filter_map(|n| n.text())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let n = if words {
+        text.split_whitespace().count()
+    } else {
+        text.chars().count()
+    };
+    Some((n as f32 * gap / 1000.0).clamp(0.05, crate::builds::MAX_WAIT))
+}
+
+/// Letters bold, slanted or underlined (`set`, or `anim` from value to value), and shapes
+/// see-through. `start`: seconds after the click.
+fn read_set(b: Node, e: Node, start: f32, acts: &mut Vec<Act>, paints: &mut Vec<Paint>) {
+    let Some(ctn) = named(b, "cBhvr").and_then(|c| named(c, "cTn")) else {
+        return;
+    };
+    let name = b.descendants().find(|n| n.tag_name().name() == "attrName");
+    let place = match name.and_then(|n| n.text()) {
+        Some("style.fontWeight") => Some(Place::Bold),
+        Some("style.fontStyle") => Some(Place::Italic),
+        Some("style.textDecorationUnderline") => Some(Place::Underline),
+        Some("style.opacity") => None,
+        _ => return,
+    };
+    let value = |n: Node| {
+        let v = n
+            .descendants()
+            .find(|v| matches!(v.tag_name().name(), "strVal" | "fltVal" | "boolVal"))?;
+        v.attribute("val").map(str::to_string)
+    };
+    let dur = ctn.attribute("dur").and_then(|d| d.parse::<f32>().ok());
+    let len = (dur.unwrap_or(1.0) / 1000.0).clamp(0.001, crate::builds::MAX_WAIT);
+    let holds = dur.is_none() || matches!(ctn.attribute("fill"), Some("hold" | "freeze"));
+    let is_set = b.tag_name().name() == "set";
+    let Some(place) = place else {
+        let to = named(b, "to").and_then(value).and_then(|v| v.parse().ok());
+        if let (true, Some(v)) = (is_set, to.filter(|v: &f32| v.is_finite())) {
+            acts.push(Act {
+                change: Change::Alpha(v.clamp(0.0, 1.0)),
+                // The first picture is still the one before.
+                start: start.max(0.02),
+                len,
+                stays: holds,
+                ..Act::default()
+            });
+        }
+        return;
+    };
+    let on = |v: &str| matches!(v, "bold" | "italic" | "true" | "1");
+    let mut one = Paint {
+        place,
+        color: String::new(),
+        start,
+        len: 0.001,
+        stays: true,
+        letters: false,
+    };
+    let yes = |v: bool| if v { "1" } else { "0" }.to_string();
+    if is_set {
+        let Some(v) = named(b, "to").and_then(value) else {
+            return;
+        };
+        one.color = yes(on(&v));
+        one.stays = holds;
+        if !holds {
+            one.len = len;
+        } else if let Some(secs) = by_letters(e) {
+            one.letters = true;
+            one.len = secs;
+        }
+    } else {
+        // At these parts of the time these values.
+        let tavs: Vec<(f32, bool)> = b
+            .descendants()
+            .filter(|n| n.tag_name().name() == "tav")
+            .filter_map(|n| {
+                let at = n.attribute("tm")?.parse::<f32>().ok()? / 100_000.0;
+                Some((at.clamp(0.0, 1.0), on(&value(n)?)))
+            })
+            .collect();
+        let Some(first) = tavs.iter().position(|(_, v)| *v) else {
+            return;
+        };
+        let from = tavs[first].0;
+        let until = tavs.iter().skip(first).find(|(_, v)| !v).map(|(t, _)| *t);
+        one.color = yes(true);
+        one.start += from * len;
+        one.stays = until.is_none() && holds;
+        if !one.stays {
+            one.len = ((until.unwrap_or(1.0) - from) * len).max(0.001);
+        }
+    }
+    paints.push(one);
 }
 
 /// What an emphasis or a motion path does. `start`: when it begins, in seconds after the click.
 pub fn read(e: Node, start: f32, whole: bool) -> (Vec<Act>, Vec<Paint>) {
     let (mut acts, mut paints) = (Vec::new(), Vec::new());
     let blink = e.attribute("presetClass") == Some("emph") && e.attribute("presetID") == Some("35");
+    // Repeated as a whole: how long all of it takes.
+    let forever = |n: Node| {
+        n.attribute("repeatCount") == Some("indefinite")
+            || n.attribute("repeatDur") == Some("indefinite")
+    };
+    let repeats = |n: Node| {
+        forever(n)
+            || (n.attribute("repeatCount"))
+                .and_then(|r| r.parse::<f32>().ok())
+                .is_some_and(|r| r != 1000.0)
+    };
+    let till_next = |n: Node| {
+        named(n, "endCondLst").is_some_and(|l| {
+            l.children()
+                .any(|c| matches!(c.attribute("evt"), Some("onNext" | "onClick")))
+        })
+    };
+    let ms_of = |n: Node| n.attribute("dur").and_then(|d| d.parse::<f32>().ok());
     let part = |v: Option<&str>| v.and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0) / 100_000.0;
     for b in e.descendants() {
         let kind = b.tag_name().name();
+        let wait_of = |ctn: Node| -> f32 {
+            ctn.ancestors()
+                .take_while(|n| *n != e)
+                .filter(|n| n.tag_name().name() == "cTn")
+                .map(crate::builds::delay)
+                .sum()
+        };
+        if kind == "set" || (kind == "anim" && !blink) {
+            let wait = named(b, "cBhvr").and_then(|c| named(c, "cTn"));
+            let start = start + wait.map_or(0.0, wait_of) / 1000.0;
+            let start = start.clamp(0.0, crate::builds::MAX_WAIT);
+            read_set(b, e, start, &mut acts, &mut paints);
+            continue;
+        }
         if !matches!(kind, "animMotion" | "animScale" | "animRot" | "animClr")
             && !(blink && kind == "anim")
         {
@@ -226,20 +455,34 @@ pub fn read(e: Node, start: f32, whole: bool) -> (Vec<Act>, Vec<Paint>) {
         };
         let on = |n: &str| matches!(attr(n), Some("1" | "true"));
         let back = on("autoRev");
-        let wait: f32 = ctn
-            .ancestors()
-            .take_while(|n| *n != e)
-            .filter(|n| n.tag_name().name() == "cTn")
-            .map(crate::builds::delay)
-            .sum();
+        let wait = wait_of(ctn);
         let start = (start + wait / 1000.0).clamp(0.0, crate::builds::MAX_WAIT);
         let len = (ms / 1000.0).clamp(0.001, crate::builds::MAX_WAIT);
-        // Without an end: once.
-        let times = attr("repeatCount")
-            .and_then(|r| r.parse::<f32>().ok())
-            .map_or(1.0, |r| (r / 1000.0).clamp(0.1, 100.0));
+        let endless = forever(ctn) || forever(e);
+        let times = if endless {
+            f32::INFINITY
+        } else {
+            attr("repeatCount")
+                .and_then(|r| r.parse::<f32>().ok())
+                .map_or(1.0, |r| (r / 1000.0).clamp(0.1, 100.0))
+        };
+        // The effect as a whole again and again: its parts keep their order.
+        let whole_again = !repeats(ctn) && repeats(e);
+        let every = if whole_again {
+            e.descendants()
+                .filter(|n| *n != e && n.tag_name().name() == "cTn")
+                .filter_map(|n| Some((n, ms_of(n)?)))
+                .map(|(n, ms)| {
+                    let two = matches!(n.attribute("autoRev"), Some("1" | "true")) || back;
+                    wait_of(n) + ms * if two { 2.0 } else { 1.0 }
+                })
+                .fold(0.0, f32::max)
+                / 1000.0
+        } else {
+            0.0
+        };
         let (a, d) = (part(attr("accel")).clamp(0.0, 1.0), part(attr("decel")));
-        let mut stays = !back && attr("fill") != Some("remove");
+        let mut stays = !endless && !back && attr("fill") != Some("remove");
         let pair = |n: Node| -> Option<[f32; 2]> {
             let v = |a: &str| n.attribute(a)?.parse::<f32>().ok();
             Some([v("x")? / 100_000.0, v("y")? / 100_000.0])
@@ -274,6 +517,8 @@ pub fn read(e: Node, start: f32, whole: bool) -> (Vec<Act>, Vec<Paint>) {
                         color: b.document().input_text()[c.range()].to_string(),
                         start,
                         len,
+                        stays: true,
+                        letters: false,
                     });
                 }
                 None
@@ -296,7 +541,11 @@ pub fn read(e: Node, start: f32, whole: bool) -> (Vec<Act>, Vec<Paint>) {
             ease: [a, d.clamp(0.0, 1.0 - a)],
             back,
             times,
+            every,
+            wait: if whole_again { wait / 1000.0 } else { 0.0 },
             stays,
+            till_next: endless && (till_next(ctn) || till_next(e)),
+            from: 0,
         });
     }
     (acts, paints)
@@ -311,6 +560,8 @@ pub struct Look {
     fill: Option<String>,
     text: Option<String>,
     line: Option<String>,
+    /// Bold, slanted, underlined.
+    marks: [Option<bool>; 3],
 }
 
 pub type Looks = Vec<(Target, Look)>;
@@ -321,7 +572,8 @@ impl Builds {
         self.looks(step, step)
     }
 
-    /// The places after `poses` clicks with the colours after `colors`.
+    /// The places after `poses` clicks with the colours after `colors` (with one more click of
+    /// colours also those that go again).
     pub fn looks(&self, poses: usize, colors: usize) -> Looks {
         let mut out = Looks::new();
         fn of<'a>(out: &'a mut Looks, t: &Target) -> &'a mut Look {
@@ -336,22 +588,69 @@ impl Builds {
                 let mut acts: Vec<_> = c.acts.iter().collect();
                 acts.sort_by(|a, b| a.1.end().total_cmp(&b.1.end()));
                 for (t, a) in acts {
+                    if a.endless() {
+                        // At rest it is where it was.
+                        continue;
+                    }
                     a.apply(&mut of(&mut out, t).pose, f32::MAX);
                 }
             }
             if k < colors {
                 for (t, p) in &c.paints {
+                    if !p.stays && !(poses < colors && k + 1 == colors) {
+                        continue;
+                    }
                     let look = of(&mut out, t);
+                    if p.place.mark() {
+                        let i = match p.place {
+                            Place::Bold => 0,
+                            Place::Italic => 1,
+                            _ => 2,
+                        };
+                        look.marks[i] = Some(p.color == "1");
+                        continue;
+                    }
                     let place = match p.place {
                         Place::Fill => &mut look.fill,
                         Place::Text => &mut look.text,
-                        Place::Line => &mut look.line,
+                        _ => &mut look.line,
                     };
                     *place = Some(p.color.clone());
                 }
             }
         }
         out.retain(|(_, l)| *l != Look::default());
+        out
+    }
+
+    /// What is to be seen after `step` clicks, but only partly see-through, and how much of it
+    /// shows.
+    pub fn veils_at(&self, step: usize) -> Vec<(Target, f32)> {
+        let hidden = self.hidden_at(step);
+        let all: Vec<(Target, f32)> = self
+            .looks_at(step)
+            .into_iter()
+            .filter(|(t, l)| l.pose.alpha < 0.999 && !hidden.contains(t))
+            .map(|(t, l)| (t, l.pose.alpha))
+            .collect();
+        // Text in a shape that is see-through itself goes with it.
+        let whole = |spid: &str| all.iter().any(|(o, _)| o.paras.is_none() && o.spid == spid);
+        let own = |t: &Target| t.paras.is_none() || !whole(&t.spid);
+        all.iter().filter(|(t, _)| own(t)).cloned().collect()
+    }
+
+    /// What still moves without end when click `k` (from 0) comes, and goes on after it.
+    pub fn running_at(&self, k: usize) -> Vec<(Target, Act)> {
+        let mut out = Vec::new();
+        for (j, c) in self.clicks.iter().enumerate().take(k) {
+            for (t, a) in &c.acts {
+                if a.endless() && !a.till_next {
+                    let mut a = a.clone();
+                    a.from = j + 1;
+                    out.push((t.clone(), a));
+                }
+            }
+        }
         out
     }
 }
@@ -408,27 +707,55 @@ pub fn styled(xml: &str, looks: &[(Target, Look)], size: (u64, u64)) -> Result<S
                 });
             })?;
         }
+        for (on, (name, yes, no)) in
+            look.marks
+                .iter()
+                .zip([("b", "1", "0"), ("i", "1", "0"), ("u", "sng", "none")])
+        {
+            let Some(on) = on else { continue };
+            let v = if *on { yes } else { no };
+            edit(&mut xml, &|x, d, e| {
+                for_runs(d, t, &mut |run| {
+                    e.push(match named(run, "rPr") {
+                        Some(pr) => {
+                            let at = pr.range().start..start_tag_end(x, pr);
+                            (at.clone(), with_attr(&x[at], name, v))
+                        }
+                        None => {
+                            let at = start_tag_end(x, run);
+                            let pr = qname(&prefix_of(x, run), "rPr");
+                            (at..at, format!("<{pr} {name}=\"{v}\"/>"))
+                        }
+                    });
+                });
+            })?;
+        }
         if let Some(c) = &look.text {
             edit(&mut xml, &|x, d, e| {
-                let Some(body) = shape(d, &t.spid).and_then(|s| named(s, "txBody")) else {
-                    return;
-                };
-                let paras = body.children().filter(|n| n.tag_name().name() == "p");
-                for (i, p) in paras.enumerate() {
-                    let i = i as u32;
-                    if t.paras.is_some_and(|(a, b)| i < a || i > b) {
-                        continue;
-                    }
-                    for run in p.children() {
-                        if matches!(run.tag_name().name(), "r" | "fld") {
-                            e.push(run_with(x, run, &solid(c)));
-                        }
-                    }
-                }
+                for_runs(d, t, &mut |run| e.push(run_with(x, run, &solid(c))));
             })?;
         }
     }
     Ok(xml)
+}
+
+/// The pieces of text of a target.
+fn for_runs(doc: &roxmltree::Document, t: &Target, f: &mut dyn FnMut(Node)) {
+    let Some(body) = shape(doc, &t.spid).and_then(|s| named(s, "txBody")) else {
+        return;
+    };
+    let paras = body.children().filter(|n| n.tag_name().name() == "p");
+    for (i, p) in paras.enumerate() {
+        let i = i as u32;
+        if t.paras.is_some_and(|(a, b)| i < a || i > b) {
+            continue;
+        }
+        for run in p.children() {
+            if matches!(run.tag_name().name(), "r" | "fld") {
+                f(run);
+            }
+        }
+    }
 }
 
 /// A run with another fill.
@@ -536,7 +863,7 @@ fn holder<'a, 'i>(
 pub fn placed(xml: &str, b: &Builds, layout: Option<&str>, master: Option<&str>) -> String {
     let mut ids: Vec<&str> = Vec::new();
     for (t, a) in b.clicks.iter().flat_map(|c| &c.acts) {
-        if a.stays && !ids.contains(&t.spid.as_str()) {
+        if (a.stays || a.endless()) && !ids.contains(&t.spid.as_str()) {
             ids.push(&t.spid);
         }
     }
@@ -666,7 +993,7 @@ mod tests {
             ease: [0.5, 0.5],
             back: true,
             times: 2.0,
-            stays: false,
+            ..Act::default()
         };
         let at = |a: &Act, now: f32| {
             let mut p = Pose::default();
@@ -688,6 +1015,71 @@ mod tests {
         assert_eq!(at(&a, 9.0), 2.0);
     }
 
+    fn emphasis(attrs: &str, inner: &str) -> (Vec<Act>, Vec<Paint>) {
+        let xml = format!(
+            r#"<p:x xmlns:p="p" xmlns:a="a"><p:sp><p:nvSpPr><p:cNvPr id="2"/></p:nvSpPr><p:txBody><a:p><a:r><a:t>1234567890</a:t></a:r></a:p></p:txBody></p:sp><p:cTn presetClass="emph" {attrs}>{inner}</p:cTn></p:x>"#
+        );
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        let e = doc.descendants().find(|n| n.has_attribute("presetClass"));
+        read(e.unwrap(), 1.0, true)
+    }
+
+    fn set(attr: &str, ctn: &str, to: &str) -> String {
+        format!(
+            r#"<p:set><p:cBhvr><p:cTn {ctn}/><p:tgtEl><p:spTgt spid="2"/></p:tgtEl><p:attrNameLst><p:attrName>{attr}</p:attrName></p:attrNameLst></p:cBhvr><p:to><p:strVal val="{to}"/></p:to></p:set>"#
+        )
+    }
+
+    #[test]
+    fn reads_see_through_and_other_letters() {
+        let forever = r#"dur="indefinite""#;
+        let (a, p) = emphasis("", &set("style.opacity", forever, "0.25"));
+        assert!(p.is_empty() && a[0].stays && a[0].change == Change::Alpha(0.25));
+        let (a, _) = emphasis("", &set("style.opacity", r#"dur="2000""#, "0.25"));
+        assert!(!a[0].stays && (a[0].end() - 3.0).abs() < 1e-5, "{a:?}");
+        let (_, p) = emphasis("", &set("style.fontWeight", forever, "bold"));
+        assert!(p[0].place == Place::Bold && p[0].color == "1" && p[0].stays && !p[0].letters);
+        let letters = r#"<p:iterate type="lt"><p:tmAbs val="100"/></p:iterate>"#;
+        let line = set("style.textDecorationUnderline", forever, "true");
+        let (_, p) = emphasis("", &format!("{letters}{line}"));
+        assert!(p[0].place == Place::Underline && p[0].letters);
+        assert!((p[0].len - 1.0).abs() < 1e-5, "ten letters: {p:?}");
+        assert!(emphasis("", &set("style.visibility", forever, "visible"))
+            .1
+            .is_empty());
+    }
+
+    #[test]
+    fn an_effect_repeated_as_a_whole_keeps_its_order() {
+        let turn = |by: i32, wait: u32| {
+            format!(
+                r#"<p:animRot by="{by}"><p:cBhvr><p:cTn dur="1000" fill="hold"><p:stCondLst><p:cond delay="{wait}"/></p:stCondLst></p:cTn></p:cBhvr></p:animRot>"#
+            )
+        };
+        let end = r#"<p:endCondLst><p:cond evt="onNext"/></p:endCondLst>"#;
+        let both = turn(600_000, 0) + &turn(-600_000, 1000);
+        let (a, _) = emphasis(r#"repeatCount="indefinite""#, &(both.clone() + end));
+        let at = |a: &[Act], now: f32| {
+            let mut p = Pose::default();
+            for a in a {
+                a.apply(&mut p, now);
+            }
+            p.turn
+        };
+        assert!(a.iter().all(|a| a.endless() && a.till_next && !a.stays));
+        for round in [0.0, 2.0, 200.0] {
+            for (t, want) in [(1.5, 5.0), (2.5, 5.0), (2.0, 10.0), (2.75, 2.5)] {
+                let got = at(&a, round + t);
+                assert!((got - want).abs() < 1e-2, "{round} {t}: {got}");
+            }
+        }
+        // Three times, then as it was.
+        let (a, _) = emphasis(r#"repeatCount="3000""#, &both);
+        assert!((at(&a, 6.5) - 5.0).abs() < 1e-3);
+        assert!(at(&a, 7.5).abs() < 1e-3);
+        assert_eq!(a[1].end(), 7.0);
+    }
+
     #[test]
     fn a_shape_in_its_new_place_and_colour() {
         let xml = r#"<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="A"/></p:nvSpPr><p:spPr><a:xfrm><a:off x="100" y="100"/><a:ext cx="200" cy="100"/></a:xfrm><a:prstGeom prst="rect"/><a:noFill/></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:rPr sz="2000"/><a:t>x</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#;
@@ -696,7 +1088,9 @@ mod tests {
                 at: [0.1, 0.0],
                 size: [2.0, 2.0],
                 turn: 90.0,
+                alpha: 1.0,
             },
+            marks: [Some(true), None, Some(true)],
             fill: Some("<a:srgbClr val=\"FF0000\"/>".into()),
             text: Some("<a:srgbClr val=\"00FF00\"/>".into()),
             line: Some("<a:srgbClr val=\"0000FF\"/>".into()),
@@ -715,6 +1109,8 @@ mod tests {
             "FF0000",
             "00FF00",
             "0000FF",
+            r#" b="1""#,
+            r#" u="sng""#,
         ] {
             assert!(out.contains(s), "{s} in {out}");
         }

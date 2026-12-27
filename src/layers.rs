@@ -3,12 +3,11 @@
 //! on black and once on white (the difference of the two is how see-through it is, `deck.rs`),
 //! and slides without their shapes. Here: which pages those are, and how their slides are made.
 
-use crate::acts::styled;
-use crate::acts::Change;
+use crate::acts::{styled, Act, Change, Paint};
 use crate::builds::{
     apply, hide_paragraph, named, prefix_of, qname, rewrite, start_tag_end, Target, FILLS,
 };
-use crate::motion::{Mover, ObjFx};
+use crate::motion::{Dir, Mask, Mover, ObjFx};
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -23,6 +22,13 @@ pub struct BuildPlan {
     /// `Mover::pic` is the page of the shape on black; the one on white follows.
     pub movers: Vec<Mover>,
     pub len: f32,
+}
+
+impl BuildPlan {
+    /// Something goes on moving afterwards.
+    pub fn endless(&self) -> bool {
+        self.movers.iter().any(|m| m.acts.iter().any(Act::endless))
+    }
 }
 
 /// A shape on one of the two slides of a Morph.
@@ -66,7 +72,7 @@ pub struct MorphPlan {
 pub struct Pages(pub Vec<(String, String)>);
 
 impl Pages {
-    fn add(&mut self, part: &str, xml: String) -> usize {
+    pub fn add(&mut self, part: &str, xml: String) -> usize {
         self.0.push((part.to_string(), xml));
         self.0.len() - 1
     }
@@ -286,13 +292,16 @@ pub fn plan_builds(
     (0..b.steps())
         .map(|k| {
             let click = &b.clicks[k];
-            if !click.moves() {
+            let running = !b.running_at(k).is_empty();
+            if !click.moves() && !running {
                 return None;
             }
+            let alone = click.acts.is_empty() && click.paints.is_empty();
+            let simple = alone && !running && b.veils_at(k).is_empty();
             let before = pages.0.len();
             // As the clicks before left the shapes.
             let now = styled(xml, &b.looks_at(k), size).ok()?;
-            let r = if click.acts.is_empty() {
+            let r = if simple {
                 plan_click(part, &now, b, k, pages)
             } else {
                 plan_acts(part, xml, &now, b, k, size, pages)
@@ -383,10 +392,49 @@ fn plan_click(
     })
 }
 
+/// Letters take other room when they are bold: the picture before goes where the new one comes.
+fn other_letters(old: &mut Mover, new: &mut Mover, paints: &[&Paint], filled: bool) {
+    let start = paints.iter().map(|p| p.start).fold(f32::MAX, f32::min);
+    let start = start.max(0.02);
+    let len = |f: fn(&&&Paint) -> bool| {
+        let v = paints.iter().filter(f).map(|p| p.len);
+        v.fold(0.0, f32::max)
+    };
+    let letters = len(|p| p.letters);
+    if letters > 0.0 {
+        for m in [&mut *old, &mut *new] {
+            m.fx = ObjFx::Mask(Mask::Wipe(Dir::Right));
+            (m.start, m.len) = (start, letters);
+        }
+        if filled {
+            // A little later, so that the shape has no gap at the edge.
+            old.start += letters * 0.15;
+        }
+        old.entr = false;
+        return;
+    }
+    let gone = |start: f32, len: f32, stays: bool| Act {
+        change: Change::Hide,
+        start,
+        len,
+        stays,
+        ..Act::default()
+    };
+    (new.fx, new.start, new.len) = (ObjFx::Stay, 0.0, 0.0);
+    new.acts.push(gone(-1.0, start + 1.0, false));
+    if paints.iter().all(|p| p.stays) {
+        old.acts.push(gone(start, 0.001, true));
+    } else {
+        let len = len(|_| true).max(0.05);
+        old.acts.push(gone(start, len, false));
+        new.acts.push(gone(start + len, 0.001, true));
+    }
+}
+
 /// More pictures than this of what lies over the moving shapes: the last one takes the rest.
 const MAX_OVER: usize = 6;
 
-/// A click with motion paths or emphasis: shapes that are there already move, each in its place
+/// A click with motion paths or emphasis, or with things see-through or in motion: shapes that are there already move, each in its place
 /// in the pile. `xml` is the slide as in the file, `now` as it is before the click.
 fn plan_acts(
     part: &str,
@@ -403,7 +451,10 @@ fn plan_acts(
     let mut targets: Vec<&Target> = Vec::new();
     let of_effects = click.effects.iter().map(|e| &e.target);
     let of_paints = click.paints.iter().map(|(t, _)| t);
+    let (running, veils) = (b.running_at(k), b.veils_at(k));
     for t in of_effects
+        .chain(running.iter().map(|(t, _)| t))
+        .chain(veils.iter().map(|(t, _)| t))
         .chain(click.acts.iter().map(|(t, _)| t))
         .chain(of_paints)
     {
@@ -483,13 +534,27 @@ fn plan_acts(
             .iter()
             .find(|(o, _)| o == t)
             .map_or([0.0; 2], |(_, l)| l.pose.at);
-        let mut acts: Vec<_> = click
-            .acts
+        let mut acts: Vec<Act> = running
             .iter()
+            .chain(&click.acts)
             .filter(|(o, _)| o == t)
             .map(|(_, a)| a.clone())
             .collect();
-        acts.sort_by(|a, b| a.start.total_cmp(&b.start));
+        acts.sort_by(|a, b| {
+            (a.from == 0, a.start)
+                .partial_cmp(&(b.from == 0, b.start))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        if let Some((_, a)) = veils.iter().find(|(o, _)| o == t) {
+            // As it is already.
+            let veil = Act {
+                change: Change::Alpha(*a),
+                start: -1.0,
+                stays: true,
+                ..Act::default()
+            };
+            acts.insert(0, veil);
+        }
         for a in &mut acts {
             if let Change::Path(points) = &mut a.change {
                 for p in points {
@@ -509,7 +574,7 @@ fn plan_acts(
             upright: false,
             off,
         };
-        let one = Mover {
+        let mut one = Mover {
             pic: pages.add_shape(part, now, &alone).ok()?,
             fx: effect.map_or(ObjFx::Stay, |e| e.fx),
             entr: effect.is_none_or(|e| e.entr),
@@ -519,18 +584,30 @@ fn plan_acts(
             shift,
             about,
         };
-        let mut paints = click.paints.iter().filter(|(o, _)| o == t).map(|(_, p)| p);
-        let paint = paints.next().zip(colored.as_ref());
-        let new = match paint {
-            Some((p, xml)) => Some(Mover {
-                pic: pages.add_shape(part, xml, &alone).ok()?,
-                fx: ObjFx::Fade,
-                entr: true,
-                start: p.start,
-                len: p.len,
-                ..one.clone()
-            }),
-            None => None,
+        let paints: Vec<&Paint> = (click.paints.iter())
+            .filter(|(o, _)| o == t)
+            .map(|(_, p)| p)
+            .collect();
+        let new = match (paints.first(), colored.as_ref()) {
+            (Some(p), Some(xml)) => {
+                let mut new = Mover {
+                    pic: pages.add_shape(part, xml, &alone).ok()?,
+                    fx: ObjFx::Fade,
+                    entr: true,
+                    start: p.start,
+                    len: p.len,
+                    ..one.clone()
+                };
+                if paints.iter().any(|p| p.place.mark()) {
+                    // Some for good and some not, or while it comes: no two pictures show that.
+                    if effect.is_some() || paints.iter().any(|o| o.stays != p.stays) {
+                        return None;
+                    }
+                    other_letters(&mut one, &mut new, &paints, t.paras.is_none());
+                }
+                Some(new)
+            }
+            _ => None,
         };
         movers.push((z, one));
         movers.extend(new.map(|m| (z, m)));
@@ -590,10 +667,12 @@ fn plan_acts(
     // The picture of a pile goes below a mover on the same level (its own paragraphs).
     movers.sort_by_key(|(z, m)| (*z, !(m.fx == ObjFx::Stay && m.acts.is_empty())));
     let xml = crate::builds::variant(now, &base).ok()?;
+    let movers: Vec<Mover> = movers.into_iter().map(|(_, m)| m).collect();
+    let ends = movers.iter().map(|m| m.start + m.len);
     Some(BuildPlan {
         base: Some(pages.add(part, xml)),
-        movers: movers.into_iter().map(|(_, m)| m).collect(),
-        len: click.len(),
+        len: ends.fold(click.len(), f32::max),
+        movers,
     })
 }
 

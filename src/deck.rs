@@ -1,6 +1,7 @@
 //! Slide pictures: a worker thread owns the PDF (or the picture) and renders pages on
 //! request, fitted (letterboxed) into the size asked for.
 
+use crate::builds::Veils;
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::Pdf;
 use hayro::vello_cpu::color::palette::css::{BLACK, WHITE};
@@ -252,17 +253,50 @@ fn render_page<'a>(
     })
 }
 
+/// The page with its see-through shapes laid over it: `veils` are pages that have them whole,
+/// and how much of them shows.
+fn render_veiled<'a>(
+    pdf: &'a Pdf,
+    cache: &RenderCache<'a>,
+    page: usize,
+    veils: &[(usize, f32)],
+    w: u32,
+    h: u32,
+) -> Option<Image> {
+    let base = render_page(pdf, cache, page, w, h)?;
+    let mut out = (*base.rgba).clone();
+    for (p, a) in veils {
+        let with = render_page(pdf, cache, *p, w, h)?;
+        let a = (a.clamp(0.0, 1.0) * 256.0).round() as i32;
+        for ((o, b), v) in out.iter_mut().zip(base.rgba.iter()).zip(with.rgba.iter()) {
+            if v != b {
+                let more = (i32::from(*v) - i32::from(*b)) * a;
+                *o = (i32::from(*o) + (more + 128).div_euclid(256)).clamp(0, 255) as u8;
+            }
+        }
+    }
+    Some(Image {
+        w,
+        h,
+        rgba: Arc::new(out),
+    })
+}
+
 /// Runs `f`; a panic in it (the PDF library on a damaged page) counts as no result.
 pub fn guarded<T>(f: impl FnOnce() -> Option<T>) -> Option<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(None)
 }
 
-fn draw_pdf(shared: &Shared, pdf: &Pdf, wake: &dyn Fn()) {
+fn draw_pdf(shared: &Shared, pdf: &Pdf, veils: &Veils, wake: &dyn Fn()) {
     let mut cache = RenderCache::new();
     draw(shared, wake, |page, w, h, kind| {
         let image = guarded(|| match kind {
             Kind::Shape => render_shape(pdf, &cache, page, w, h),
-            _ => render_page(pdf, &cache, page, w, h).map(|i| (i, crate::motion::FULL)),
+            _ => {
+                let over = veils.get(&page).map_or(&[][..], Vec::as_slice);
+                let image = render_veiled(pdf, &cache, page, over, w, h)?;
+                Some((image, crate::motion::FULL))
+            }
         });
         if image.is_none() {
             cache = RenderCache::new();
@@ -385,7 +419,17 @@ fn draw(
 impl Deck {
     /// Read the PDF (takes a moment: not on the window's thread). `wake` is called after each
     /// picture drawn.
+    #[cfg(test)]
     pub fn open(pdf_bytes: Vec<u8>, wake: impl Fn() + Send + 'static) -> Result<Self, String> {
+        Self::open_with(pdf_bytes, Veils::new(), wake)
+    }
+
+    /// [`Deck::open`], for a PDF with something see-through on these pages.
+    pub fn open_with(
+        pdf_bytes: Vec<u8>,
+        veils: Veils,
+        wake: impl Fn() + Send + 'static,
+    ) -> Result<Self, String> {
         let opened = guarded(|| {
             Some(match Pdf::new(pdf_bytes) {
                 Ok(pdf) => {
@@ -399,7 +443,7 @@ impl Deck {
         if pages == 0 {
             return Err("The converted presentation has no pages.".into());
         }
-        Self::start(pages, size, move |sh| draw_pdf(sh, &pdf, &wake))
+        Self::start(pages, size, move |sh| draw_pdf(sh, &pdf, &veils, &wake))
     }
 
     /// One picture (PNG, JPEG …) as a deck of one page; what is see-through is black.

@@ -208,6 +208,17 @@ impl Scene {
             (self.since.elapsed().as_secs_f32() / self.fade).clamp(0.0, 1.0)
         }
     }
+    /// Like `mix`, but it goes on past 1 while something moves without end.
+    fn time(&self) -> f32 {
+        if self.endless() && self.fade > 0.0 {
+            self.since.elapsed().as_secs_f32() / self.fade
+        } else {
+            self.mix()
+        }
+    }
+    fn endless(&self) -> bool {
+        self.motion.as_ref().is_some_and(|m| m.endless)
+    }
     pub fn black(&self) -> f32 {
         let t =
             (self.black_since.elapsed().as_secs_f32() / self.black_fade.max(0.001)).clamp(0.0, 1.0);
@@ -402,9 +413,9 @@ impl Sender {
                         Some(Scene {
                             motion: Some(ref m),
                             ..
-                        }) if s.as_ref().is_some_and(|s| s.mix() < 1.0) => {
+                        }) if s.as_ref().is_some_and(|s| s.mix() < 1.0 || s.endless()) => {
                             if let Some(s) = &s {
-                                compose_motion(s, m, s.mix(), w, h, &mut buf);
+                                compose_motion(s, m, s.time(), w, h, &mut buf);
                             }
                         }
                         Some(s) => compose(

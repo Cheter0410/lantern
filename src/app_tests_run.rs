@@ -477,3 +477,126 @@ fn shapes_move_and_change_on_the_slide() {
     drop(h);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// See-through shapes, bold and underlined text, and what moves without end: it goes on after
+/// the click, keeps its beat with the next one, and stops where it is when the slide goes.
+#[test]
+fn shapes_see_through_other_letters_and_endless() {
+    if crate::office::find().is_none() {
+        eprintln!("skipped: needs LibreOffice");
+        return;
+    }
+    let dir = temp_dir("looks");
+    let shots = shots();
+    let file = dir.join("looks.pptx");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/looks.pptx"),
+        &file,
+    )
+    .expect("copy pptx");
+    let mut h = harness_for(file);
+    h.state_mut().settings.live = false;
+    run_until(&mut h, "the slides", |a| {
+        a.slides.len() == 3 && a.loading.is_none() && a.deck.is_some()
+    });
+    assert_eq!((h.state().steps_of(1), h.state().clicks_of(1)), (6, 5));
+    let ready = |a: &App| {
+        let (next, _) = a.motions_ahead();
+        a.cue_page(a.next_cue())
+            .is_some_and(|p| a.fulls.contains_key(&p))
+            && next.pages.iter().all(|p| a.fulls.contains_key(p))
+            && next.shapes.iter().all(|p| a.shapes.contains_key(p))
+            && a.live_page() == a.on_air.page_now()
+    };
+    h.state_mut().go();
+    run_until(&mut h, "the next slide", ready);
+    h.state_mut().go();
+    run_until(&mut h, "it begins by itself and goes on", |a| {
+        a.player.step == 1 && a.on_air.endless() && a.on_air.mix() >= 1.0
+    });
+    // Without the star, which turns all the time.
+    let still = |img: &crate::deck::Image| {
+        let mut img = img.clone();
+        let px = std::sync::Arc::make_mut(&mut img.rgba);
+        for (i, p) in px.chunks_exact_mut(4).enumerate() {
+            let (x, y) = (i as u32 % img.w, i as u32 / img.w);
+            if x * 10 > img.w * 7 && y * 2 < img.h {
+                p.fill(0);
+            }
+        }
+        img
+    };
+    let color = |img: &crate::deck::Image, x: f32, y: f32| {
+        let i = (y * img.h as f32) as usize * img.w as usize + (x * img.w as f32) as usize;
+        [0, 1, 2].map(|c| i32::from(img.rgba[i * 4 + c]))
+    };
+    let names = ["veil", "letters", "late", "flash", "whole"];
+    for (n, name) in names.iter().enumerate() {
+        run_until(&mut h, "the pictures for the next GO", ready);
+        let star = h.state().on_air.runs(1, Instant::now());
+        h.state_mut().go();
+        h.run_steps(1);
+        assert_eq!(h.state().click_now(), n + 1);
+        let m = h.state().on_air.motion.clone().expect("a motion");
+        assert!(m.motion.endless, "{name}: the star goes on");
+        let crate::motion::Kind::Build { movers, .. } = &m.motion.kind else {
+            panic!("{name}: a build");
+        };
+        let turns = movers.iter().flat_map(|m| &m.acts).find(|a| a.from == 1);
+        let since = -turns.expect("the star").start;
+        assert!(
+            (star..star + 5.0).contains(&since),
+            "{name}: {star} {since}"
+        );
+        let before = h.state().on_air.prev.clone().expect("the page before");
+        let after = h.state().on_air.cur.clone().expect("the page after");
+        let first = hold(&mut h, 0.0);
+        for at in [0.3, 0.5, 0.8] {
+            let img = hold(&mut h, at);
+            save(&shots, &img, &format!("71-{n}-{name}-{at}"));
+        }
+        let last = hold(&mut h, 0.99999);
+        save(&shots, &last, &format!("71-{n}-{name}-end"));
+        save(&shots, &after.image, &format!("71-{n}-{name}-page"));
+        // The ball beats without end in the fourth.
+        let (a, b) = (
+            apart(&still(&first), &still(&before.image)),
+            apart(&still(&last), &still(&after.image)),
+        );
+        assert!(a < 1.0 && (b < 1.0 || *name == "flash"), "{name}: {a} {b}");
+        if *name == "veil" {
+            // Where it lies on the blue slide, and on the ball below it.
+            let (page, was) = (&after.image, &before.image);
+            for (x, y, below) in [(0.45, 0.25, (0.6, 0.5)), (0.17, 0.25, (0.12, 0.25))] {
+                let (new, old) = (color(page, x, y), color(was, x, y));
+                let back = color(was, below.0, below.1);
+                for c in 0..3 {
+                    let want = (old[c] + back[c]) / 2;
+                    assert!((new[c] - want).abs() < 4, "{new:?} {old:?} {back:?}");
+                }
+            }
+        }
+        // On and on: another picture later, and no longer the one of the page.
+        let (x, y) = (hold(&mut h, 40.0), hold(&mut h, 41.3));
+        assert!(apart(&x, &y) > 0.05, "{name} goes on");
+        let a = &mut h.state_mut().on_air;
+        a.fade = m.motion.len;
+        a.since = Instant::now().checked_sub(Duration::from_secs(20));
+        h.run_steps(2);
+        assert!(h.state().on_air.endless() && !h.state().on_air.moving());
+    }
+    // Back: it comes without a motion, and what is without end begins again.
+    h.state_mut().back();
+    run_until(&mut h, "it moves again", |a| {
+        a.player.step == 5 && a.on_air.endless()
+    });
+    // The next slide: the picture goes as it is at that moment.
+    h.state_mut().goto(Some(2));
+    run_until(&mut h, "the last slide", |a| {
+        a.live_page() == a.on_air.page_now()
+    });
+    assert!(!h.state().on_air.endless());
+    assert!(h.state().endless_now().is_none());
+    drop(h);
+    let _ = std::fs::remove_dir_all(dir);
+}
