@@ -555,10 +555,10 @@ impl App {
             // Still the slide before.
             return (None, self.prev_video.as_ref());
         }
-        (
-            self.prev_video.as_ref(),
-            self.video.as_ref().and_then(|v| v.overlay.as_ref()),
-        )
+        let now = self.video.as_ref().and_then(|v| v.overlay.as_ref());
+        // A build: the video of the slide plays on in both pictures.
+        let same = self.player.previous == self.player.current;
+        (self.prev_video.as_ref().or(now.filter(|_| same)), now)
     }
 
     /// Time left of the live video, and whether it plays.

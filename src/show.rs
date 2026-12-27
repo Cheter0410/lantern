@@ -22,6 +22,7 @@ pub enum TransitionCfg {
     FromFile,
     Cut,
     Fade(f32),
+    Effect(crate::motion::Fx, f32),
 }
 
 /// When a slide's video starts.
@@ -592,6 +593,8 @@ pub struct Player {
     /// The slide came (builds don't count).
     pub on_slide: Instant,
     pub fade: f32,
+    /// How the slide comes (none: a fade).
+    pub fx: Option<crate::motion::Fx>,
     pub blackout: bool,
     black_since: Instant,
     black_from: f32,
@@ -610,6 +613,7 @@ impl Default for Player {
             since: Instant::now(),
             on_slide: Instant::now(),
             fade: 0.0,
+            fx: None,
             blackout: false,
             black_since: Instant::now(),
             black_from: 0.0,
@@ -636,9 +640,10 @@ impl Player {
         self.current = slide;
         self.step = step;
         self.since = Instant::now();
-        self.fade = match t {
-            Transition::Cut => 0.0,
-            Transition::Fade(s) => s,
+        self.fade = t.secs();
+        self.fx = match t {
+            Transition::Effect(fx, _) => Some(fx),
+            _ => None,
         };
     }
 
@@ -750,6 +755,7 @@ mod tests {
             transition: Transition::Cut,
             video: None,
             builds: Vec::new(),
+            morph: None,
         };
         let mut show = Show::default();
         show.match_slides(&[info("A"), info("B")]);
@@ -790,6 +796,7 @@ mod tests {
             transition: Transition::Cut,
             video: None,
             builds: Vec::new(),
+            morph: None,
         }
     }
 

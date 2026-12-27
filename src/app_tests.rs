@@ -5,6 +5,8 @@
 #![allow(clippy::expect_used)]
 
 use super::App;
+use crate::pptx::Transition;
+use crate::show::TransitionCfg;
 use egui::{Key, Modifiers};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
@@ -1190,6 +1192,169 @@ fn white_share(img: &crate::deck::Image, r: [f32; 4]) -> f32 {
 
 /// A slide with builds: GO brings the box, then the bullets one by one, and
 /// only then the next slide; GO− steps back; the pictures are the steps.
+/// The motion that is running, held at `at` (0 to 1), as NDI sends it.
+fn hold(h: &mut Harness<'_, App>, at: f32) -> crate::deck::Image {
+    let (w, hh) = h.state().full_size;
+    let a = &mut h.state_mut().on_air;
+    let m = a.motion.clone().expect("a motion");
+    // Long enough to stand still while a picture of the window is taken.
+    a.fade = 100_000.0;
+    a.since = Some(Instant::now() - Duration::from_secs_f32(100_000.0 * at));
+    let (prev, cur) = (a.prev.clone(), a.cur.clone());
+    let mut out = Vec::new();
+    crate::motion::draw(
+        &m.motion.frame(at, w as f32 / hh as f32),
+        m.motion.area,
+        |s| match s {
+            crate::motion::Src::Prev => prev.as_ref().map(|f| &f.image),
+            crate::motion::Src::Cur => cur.as_ref().map(|f| &f.image),
+            crate::motion::Src::Pic(i) => m.motion.pics.get(i).map(|p| &p.image),
+            _ => None,
+        },
+        0.0,
+        w,
+        hh,
+        &mut out,
+    );
+    h.run_steps(2);
+    crate::deck::Image {
+        w,
+        h: hh,
+        rgba: std::sync::Arc::new(out),
+    }
+}
+
+/// How far two pictures are apart, on average for each colour (0 to 255).
+fn apart(a: &crate::deck::Image, b: &crate::deck::Image) -> f32 {
+    let b = crate::deck::refit(b, a.w, a.h);
+    let sum: u64 = a
+        .rgba
+        .iter()
+        .zip(b.rgba.iter())
+        .map(|(x, y)| u64::from(x.abs_diff(*y)))
+        .sum();
+    sum as f32 / a.rgba.len() as f32
+}
+
+fn save(dir: &Shots, img: &crate::deck::Image, name: &str) {
+    if let Some(d) = &dir.0 {
+        let _ = image::save_buffer(
+            d.join(format!("{name}.png")),
+            &img.rgba,
+            img.w,
+            img.h,
+            image::ColorType::Rgba8,
+        );
+    }
+}
+
+/// Morph, shapes that move with a click, and a slide that pushes the other away.
+#[test]
+fn slides_and_shapes_move() {
+    if crate::office::find().is_none() {
+        eprintln!("skipped: needs LibreOffice");
+        return;
+    }
+    let dir = temp_dir("motion");
+    let shots = Shots(std::env::var_os("LANTERN_SHOTS").map(PathBuf::from));
+    let file = dir.join("motion.pptx");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/motion.pptx"),
+        &file,
+    )
+    .expect("copy pptx");
+    let mut h = harness_for(file);
+    h.state_mut().settings.live = false;
+    run_until(&mut h, "the slides", |a| {
+        a.slides.len() == 3 && a.loading.is_none() && a.deck.is_some()
+    });
+    assert_eq!(h.state().steps_of(2), 4);
+    assert!(h.state().slides[1].morph.is_some());
+    assert!(h.state().slides[2].builds.iter().all(|b| b.plan.is_some()));
+    h.state_mut().go();
+    h.run_steps(2);
+    let names = ["morph", "push", "fly", "wipe", "float", "exit"];
+    for (n, name) in names.iter().enumerate() {
+        run_until(&mut h, "the pictures for the next GO", |a| {
+            let (next, _) = a.motions_ahead();
+            a.cue_page(a.next_cue())
+                .is_some_and(|p| a.fulls.contains_key(&p))
+                && next.pages.iter().all(|p| a.fulls.contains_key(p))
+                && next.shapes.iter().all(|p| a.shapes.contains_key(p))
+                && a.live_page() == a.on_air.page_now()
+        });
+        let before = h.state().on_air.cur.clone().expect("a slide");
+        h.state_mut().go();
+        h.run_steps(1);
+        assert!(h.state().on_air.motion.is_some(), "{name}: a motion");
+        // It begins as the picture before and ends as the new one: nothing jumps.
+        let first = hold(&mut h, 0.0);
+        let after = h.state().on_air.cur.clone().expect("a slide");
+        if n >= 2 {
+            // The shape is cut out closely: what is beside it does not move.
+            let m = h.state().on_air.motion.clone().expect("a motion");
+            let r = m.motion.pics.last().expect("a shape").rect;
+            assert!((r[2] - r[0]) * (r[3] - r[1]) < 0.2, "{name}: {r:?}");
+        }
+        for at in [0.25, 0.5, 0.75] {
+            let img = hold(&mut h, at);
+            save(&shots, &img, &format!("m{n}-{name}-{at}"));
+            if at == 0.5 {
+                shots.take(&mut h, &format!("m{n}-{name}-window"));
+                assert!(apart(&img, &before.image) > 0.02, "{name} moves");
+                assert!(apart(&img, &after.image) > 0.02, "{name} moves");
+            }
+        }
+        let last = hold(&mut h, 1.0);
+        save(&shots, &first, &format!("m{n}-{name}-0"));
+        save(&shots, &last, &format!("m{n}-{name}-1"));
+        let (a, b) = (apart(&first, &before.image), apart(&last, &after.image));
+        assert!(a < 1.5 && b < 1.5, "{name}: {a} {b}");
+        let air = &mut h.state_mut().on_air;
+        air.since = None;
+        h.run_steps(2);
+        assert!(h.state().on_air.motion.is_none());
+    }
+    // GO again right away: nothing waits for pictures.
+    h.state_mut().player.show(None, Transition::Cut);
+    h.state_mut().go();
+    h.state_mut().go();
+    h.run_steps(2);
+    assert_eq!(h.state().player.current, Some(1));
+}
+
+/// An effect chosen in Lantern instead of the one in the file.
+#[test]
+fn a_transition_can_be_chosen() {
+    use crate::motion::{Dir, Fx};
+    let dir = temp_dir("effect");
+    let shots = Shots(std::env::var_os("LANTERN_SHOTS").map(PathBuf::from));
+    let mut h = show_of(&dir, 3);
+    {
+        let a = h.state_mut();
+        a.settings.live = false;
+        a.slides[1].transition = Transition::Effect(Fx::Cover(Dir::Up), 1.2);
+        a.selected = Some(1);
+    }
+    h.run_steps(3);
+    assert!(h.query_by_label("In the file: cover (up) 1.2 s").is_some());
+    h.get_by_label("Effect").click();
+    h.run_steps(3);
+    // It begins with the one of the file.
+    assert_eq!(
+        h.state().show.slides[1].transition,
+        TransitionCfg::Effect(Fx::Cover(Dir::Up), 0.7)
+    );
+    shots.take(&mut h, "effect-inspector");
+    let text = serde_json::to_string(&h.state().show.slides[1].transition).expect("json");
+    let back: TransitionCfg = serde_json::from_str(&text).expect("read again");
+    assert_eq!(back, h.state().show.slides[1].transition);
+    assert_eq!(
+        h.state().transition_of(1),
+        Transition::Effect(Fx::Cover(Dir::Up), 0.7)
+    );
+}
+
 #[test]
 fn builds_come_one_click_after_the_other() {
     if crate::office::find().is_none() {

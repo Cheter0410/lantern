@@ -1,6 +1,8 @@
 //! What Lantern reads from a .pptx itself (the pictures come from LibreOffice):
 //! slide order, hidden slides, titles, speaker notes, transitions and videos.
 
+use crate::layers::{BuildPlan, MorphPlan};
+use crate::motion::{Dir, Fx, Outline};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
@@ -15,8 +17,19 @@ pub struct SlideInfo {
     pub transition: Transition,
     /// The first video on the slide.
     pub video: Option<VideoInfo>,
-    /// Build steps (one per click): the fade of each in seconds (0: at once).
-    pub builds: Vec<f32>,
+    /// Build steps, one per click.
+    pub builds: Vec<Build>,
+    /// How the shapes move from the slide before (Morph).
+    pub morph: Option<MorphPlan>,
+}
+
+/// A build step.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Build {
+    /// Seconds (0: at once).
+    pub fade: f32,
+    /// How its shapes move (none: the picture fades).
+    pub plan: Option<BuildPlan>,
 }
 
 /// Where a video's file is.
@@ -46,11 +59,26 @@ pub struct VideoInfo {
     pub audio_only: bool,
 }
 
-/// How a slide appears (PowerPoint's many effects become a fade).
+/// How a slide appears.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Transition {
     Cut,
     Fade(f32),
+    /// Another effect, and its seconds.
+    Effect(Fx, f32),
+}
+
+impl Transition {
+    pub fn is_morph(self) -> bool {
+        matches!(self, Transition::Effect(Fx::Morph, _))
+    }
+
+    pub fn secs(self) -> f32 {
+        match self {
+            Transition::Cut => 0.0,
+            Transition::Fade(s) | Transition::Effect(_, s) => s,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -58,9 +86,31 @@ pub struct Info {
     /// Slide size in EMU (aspect ratio).
     pub size: (u64, u64),
     pub slides: Vec<SlideInfo>,
+    /// Pages after those of the slides (`layers.rs`).
+    pub extra: usize,
 }
 
 impl Info {
+    /// Take over what the copy for LibreOffice holds.
+    pub fn planned(&mut self, copy: crate::builds::Copy) {
+        self.extra = copy.extra;
+        for s in &mut self.slides {
+            s.morph = None;
+            for b in &mut s.builds {
+                b.plan = None;
+            }
+        }
+        if copy.slides.len() != self.slides.len() {
+            return;
+        }
+        for (s, p) in self.slides.iter_mut().zip(copy.slides) {
+            s.morph = p.morph;
+            for (b, plan) in s.builds.iter_mut().zip(p.builds) {
+                b.plan = plan;
+            }
+        }
+    }
+
     /// The slides LibreOffice puts into the PDF (hidden ones are left out).
     pub fn visible(&self) -> Vec<SlideInfo> {
         self.slides.iter().filter(|s| !s.hidden).cloned().collect()
@@ -163,7 +213,92 @@ fn placeholder_text(doc: &roxmltree::Document, types: &[&str]) -> String {
     out.join("\n")
 }
 
-fn transition(doc: &roxmltree::Document) -> Transition {
+/// Which way a transition runs (`l`: to the left).
+fn dir_of(s: Option<&str>, or: Dir) -> Dir {
+    match s {
+        Some("l") => Dir::Left,
+        Some("r") => Dir::Right,
+        Some("u") => Dir::Up,
+        Some("d") => Dir::Down,
+        Some("lu") => Dir::LeftUp,
+        Some("ru") => Dir::RightUp,
+        Some("ld") => Dir::LeftDown,
+        Some("rd") => Dir::RightDown,
+        _ => or,
+    }
+}
+
+/// PowerPoint's effect, or the one nearest to it (those in space are played flat).
+fn effect(n: roxmltree::Node) -> Fx {
+    let dir = |or| dir_of(n.attribute("dir"), or);
+    let vertical = |or| match n.attribute("dir").or(n.attribute("orient")) {
+        Some("vert") => true,
+        Some("horz") => false,
+        _ => or,
+    };
+    let out = |or| match n.attribute("dir") {
+        Some("out") => true,
+        Some("in") => false,
+        _ => or,
+    };
+    let spokes = || {
+        n.attribute("spokes")
+            .and_then(|s| s.parse::<u8>().ok())
+            .unwrap_or(4)
+            .clamp(1, 8)
+    };
+    let shape = |outline, out| Fx::Shape { outline, out };
+    match n.tag_name().name() {
+        "fade" if matches!(n.attribute("thruBlk"), Some("1" | "true")) => Fx::ThroughBlack,
+        "push" | "pan" | "conveyor" | "ferris" | "gallery" | "prism" | "switch" | "flip" => {
+            Fx::Push(dir(Dir::Left))
+        }
+        "wipe" => Fx::Wipe(dir(Dir::Left)),
+        "strips" => Fx::Wipe(dir(Dir::LeftUp)),
+        "cover" => Fx::Cover(dir(Dir::Left)),
+        "pull" => Fx::Uncover(dir(Dir::Left)),
+        "split" => Fx::Split {
+            vertical: n.attribute("orient") == Some("vert"),
+            out: out(true),
+        },
+        "doors" | "window" => Fx::Split {
+            vertical: vertical(true),
+            out: true,
+        },
+        "zoom" => shape(Outline::Box, out(true)),
+        "circle" => shape(Outline::Circle, true),
+        "diamond" | "plus" => shape(Outline::Diamond, true),
+        "warp" | "flythrough" | "newsflash" => Fx::Zoom { out: out(false) },
+        "dissolve" | "vortex" | "shred" | "glitter" | "honeycomb" | "ripple" => Fx::Dissolve,
+        "blinds" | "comb" => Fx::Blinds {
+            vertical: vertical(false),
+        },
+        "checker" => Fx::Checker {
+            vertical: vertical(false),
+        },
+        "randomBar" => Fx::Bars {
+            vertical: vertical(false),
+        },
+        "wheel" | "wheelReverse" => Fx::Wheel(spokes()),
+        "wedge" => Fx::Wheel(2),
+        "morph" => Fx::Morph,
+        "prstTrans" => match n.attribute("prst") {
+            Some("curtains") => Fx::Split {
+                vertical: true,
+                out: true,
+            },
+            Some("pageCurlSingle" | "pageCurlDouble" | "peelOff" | "airplane") => {
+                Fx::Uncover(Dir::Left)
+            }
+            Some("wind" | "drape") => Fx::Wipe(Dir::Right),
+            Some("fracture" | "crush") => Fx::Dissolve,
+            _ => Fx::Fade,
+        },
+        _ => Fx::Fade,
+    }
+}
+
+pub(crate) fn transition(doc: &roxmltree::Document) -> Transition {
     // PowerPoint writes the transition twice (new and old style) inside
     // mc:AlternateContent; the first one found carries the newest details.
     let Some(t) = doc
@@ -172,10 +307,9 @@ fn transition(doc: &roxmltree::Document) -> Transition {
     else {
         return Transition::Cut;
     };
-    let effect = t
+    let fx = t
         .children()
-        .find(|c| c.is_element())
-        .map(|c| c.tag_name().name().to_string());
+        .find(|c| c.is_element() && !matches!(c.tag_name().name(), "sndAc" | "extLst"));
     let secs = attr_ns(&t, "dur")
         .and_then(|d| d.parse::<f32>().ok())
         .map(|ms| ms / 1000.0)
@@ -186,11 +320,29 @@ fn transition(doc: &roxmltree::Document) -> Transition {
                 _ => 0.5,
             })
         })
-        .unwrap_or(0.7);
-    match effect.as_deref() {
-        None | Some("cut") => Transition::Cut,
-        Some(_) => Transition::Fade(secs.clamp(0.05, 10.0)),
+        .unwrap_or(0.7)
+        .clamp(0.05, 10.0);
+    match fx {
+        None => Transition::Cut,
+        Some(n) if n.tag_name().name() == "cut" => Transition::Cut,
+        Some(n) => match effect(n) {
+            Fx::Fade => Transition::Fade(secs),
+            fx => Transition::Effect(fx, secs),
+        },
     }
+}
+
+/// The size of the slides in EMU.
+pub(crate) fn slide_size(doc: &roxmltree::Document) -> (u64, u64) {
+    doc.descendants()
+        .find(|n| n.tag_name().name() == "sldSz")
+        .and_then(|n| {
+            Some((
+                n.attribute("cx")?.parse().ok()?,
+                n.attribute("cy")?.parse().ok()?,
+            ))
+        })
+        .unwrap_or((12_192_000, 6_858_000))
 }
 
 fn has_tag(n: &roxmltree::Node, name: &str) -> bool {
@@ -345,16 +497,7 @@ pub fn read(path: &Path) -> Result<Info, String> {
         .text(pres)
         .ok_or("Not a PowerPoint file (ppt/presentation.xml is missing)")?;
     let doc = roxmltree::Document::parse(&xml).map_err(|e| format!("presentation.xml: {e}"))?;
-    let size = doc
-        .descendants()
-        .find(|n| n.tag_name().name() == "sldSz")
-        .and_then(|n| {
-            Some((
-                n.attribute("cx")?.parse().ok()?,
-                n.attribute("cy")?.parse().ok()?,
-            ))
-        })
-        .unwrap_or((12_192_000, 6_858_000));
+    let size = slide_size(&doc);
     let pres_rels = rels(&mut zip, pres);
     let ids: Vec<String> = doc
         .descendants()
@@ -421,15 +564,23 @@ pub fn read(path: &Path) -> Result<Info, String> {
                 crate::builds::parse(&sd)
                     .clicks
                     .iter()
-                    .map(|c| c.fade)
+                    .map(|c| Build {
+                        fade: c.fade,
+                        plan: None,
+                    })
                     .collect()
             },
+            morph: None,
         });
     }
     if slides.is_empty() {
         return Err("The presentation has no slides.".into());
     }
-    Ok(Info { size, slides })
+    Ok(Info {
+        size,
+        slides,
+        extra: 0,
+    })
 }
 
 #[cfg(test)]
@@ -653,7 +804,7 @@ mod tests {
         let x = r#"<p:sld xmlns:p="p"><p:transition spd="slow"><p:fade/></p:transition></p:sld>"#;
         assert_eq!(t(x), Transition::Fade(1.0));
         let x = r#"<p:sld xmlns:p="p" xmlns:p14="q"><p:transition p14:dur="300"><p:push/></p:transition></p:sld>"#;
-        assert_eq!(t(x), Transition::Fade(0.3));
+        assert_eq!(t(x), Transition::Effect(Fx::Push(Dir::Left), 0.3));
         let x = r#"<p:sld xmlns:p="p"><p:transition/></p:sld>"#;
         assert_eq!(t(x), Transition::Cut);
         let x = r#"<p:sld xmlns:p="p"/>"#;

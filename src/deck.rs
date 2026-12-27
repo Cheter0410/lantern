@@ -3,7 +3,8 @@
 
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::Pdf;
-use hayro::vello_cpu::color::palette::css::WHITE;
+use hayro::vello_cpu::color::palette::css::{BLACK, WHITE};
+use hayro::vello_cpu::color::{AlphaColor, Srgb};
 use hayro::{render, PixmapSettings, RenderCache, RenderSettings};
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -36,6 +37,8 @@ pub enum Kind {
     Full,
     /// Small picture for the slide list.
     Thumb,
+    /// A shape cut out: this page has it on black, the next one on white (`layers.rs`).
+    Shape,
 }
 
 /// A picture to draw: page and size.
@@ -68,6 +71,10 @@ pub struct Rendered {
     pub page: usize,
     pub kind: Kind,
     pub image: Image,
+    /// The size asked for (a shape's picture is only as large as the shape).
+    pub of: (u32, u32),
+    /// Where the picture is in that size, in parts of it.
+    pub rect: [f32; 4],
     /// The page could not be drawn: `image` is black.
     pub failed: bool,
 }
@@ -94,13 +101,21 @@ pub fn fit(pw: f32, ph: f32, w: u32, h: u32) -> (f32, u32, u32) {
     (s, w.saturating_sub(rw) / 2, h.saturating_sub(rh) / 2)
 }
 
-fn render_page<'a>(
+/// The pixels of a page without bars: width, height, where they go in `w` x `h`.
+struct Bare {
+    w: u32,
+    h: u32,
+    at: (u32, u32),
+    rgba: Vec<u8>,
+}
+
+fn render_bare<'a>(
     pdf: &'a Pdf,
     cache: &RenderCache<'a>,
     page: usize,
-    w: u32,
-    h: u32,
-) -> Option<Image> {
+    (w, h): (u32, u32),
+    back: AlphaColor<Srgb>,
+) -> Option<Bare> {
     let pages = pdf.pages();
     let p = pages.get(page)?;
     let (pw, ph) = p.render_dimensions();
@@ -111,7 +126,7 @@ fn render_page<'a>(
     let settings = PixmapSettings {
         x_scale: s,
         y_scale: s,
-        bg_color: WHITE,
+        bg_color: back,
     };
     let pm = render(
         p,
@@ -120,8 +135,108 @@ fn render_page<'a>(
         &RenderSettings::default(),
         &settings,
     );
-    let (sw, sh) = (u32::from(pm.width()), u32::from(pm.height()));
-    let src = pm.data_as_u8_slice();
+    Some(Bare {
+        w: u32::from(pm.width()),
+        h: u32::from(pm.height()),
+        at: (ox, oy),
+        rgba: pm.data_as_u8_slice().to_vec(),
+    })
+}
+
+/// A shape cut out of its two pages, and its box in parts of the output.
+fn render_shape<'a>(
+    pdf: &'a Pdf,
+    cache: &RenderCache<'a>,
+    page: usize,
+    w: u32,
+    h: u32,
+) -> Option<(Image, [f32; 4])> {
+    let black = render_bare(pdf, cache, page, (w, h), BLACK)?;
+    let white = render_bare(pdf, cache, page + 1, (w, h), WHITE)?;
+    if (black.w, black.h) != (white.w, white.h) || black.w == 0 {
+        return None;
+    }
+    let mut px = black.rgba;
+    for (p, on_white) in px.chunks_exact_mut(4).zip(white.rgba.chunks_exact(4)) {
+        // On white it is brighter by as much as the background shines through.
+        let through = (0..3)
+            .map(|c| on_white[c].saturating_sub(p[c]))
+            .min()
+            .unwrap_or(255);
+        let a = 255 - through;
+        if a <= 2 {
+            p.fill(0);
+            continue;
+        }
+        for v in p.iter_mut().take(3) {
+            *v = (*v).min(a);
+        }
+        p[3] = a;
+    }
+    // LibreOffice paints each page white first, and its edges end within a pixel: what is in the
+    // outermost pixels says nothing. They get what is beside them.
+    let (w1, h1) = (black.w as usize, black.h as usize);
+    if w1 > 2 && h1 > 2 {
+        for y in 0..h1 {
+            let row = y * w1 * 4;
+            px.copy_within(row + 4..row + 8, row);
+            px.copy_within(row + (w1 - 2) * 4..row + (w1 - 1) * 4, row + (w1 - 1) * 4);
+        }
+        px.copy_within(w1 * 4..2 * w1 * 4, 0);
+        px.copy_within((h1 - 2) * w1 * 4..(h1 - 1) * w1 * 4, (h1 - 1) * w1 * 4);
+    }
+    // Left, top, right, bottom of what is there.
+    let (mut l, mut t, mut r, mut b) = (black.w, black.h, 0, 0);
+    for (i, p) in px.chunks_exact(4).enumerate() {
+        if p[3] > 0 {
+            let (x, y) = (i as u32 % black.w, i as u32 / black.w);
+            l = l.min(x);
+            t = t.min(y);
+            r = r.max(x + 1);
+            b = b.max(y + 1);
+        }
+    }
+    if l >= r || t >= b {
+        // Nothing of it to be seen.
+        let nothing = Image {
+            w: 1,
+            h: 1,
+            rgba: Arc::new(vec![0; 4]),
+        };
+        return Some((nothing, [0.0; 4]));
+    }
+    // A clear edge, so that it stays smooth when it is turned.
+    (l, t) = (l.saturating_sub(1), t.saturating_sub(1));
+    (r, b) = ((r + 1).min(black.w), (b + 1).min(black.h));
+    let mut out = Vec::with_capacity(((r - l) * (b - t) * 4) as usize);
+    for y in t..b {
+        let at = |x: u32| ((y * black.w + x) * 4) as usize;
+        out.extend_from_slice(px.get(at(l)..at(r))?);
+    }
+    let (ox, oy) = black.at;
+    let rect = [
+        (l + ox) as f32 / w as f32,
+        (t + oy) as f32 / h as f32,
+        (r + ox) as f32 / w as f32,
+        (b + oy) as f32 / h as f32,
+    ];
+    let image = Image {
+        w: r - l,
+        h: b - t,
+        rgba: Arc::new(out),
+    };
+    Some((image, rect))
+}
+
+fn render_page<'a>(
+    pdf: &'a Pdf,
+    cache: &RenderCache<'a>,
+    page: usize,
+    w: u32,
+    h: u32,
+) -> Option<Image> {
+    let bare = render_bare(pdf, cache, page, (w, h), WHITE)?;
+    let ((sw, sh), (ox, oy), src) = ((bare.w, bare.h), bare.at, bare.rgba);
     let img = Image::black(w, h);
     let mut out = (*img.rgba).clone();
     for y in 0..sh.min(h.saturating_sub(oy)) {
@@ -144,8 +259,11 @@ pub fn guarded<T>(f: impl FnOnce() -> Option<T>) -> Option<T> {
 
 fn draw_pdf(shared: &Shared, pdf: &Pdf, wake: &dyn Fn()) {
     let mut cache = RenderCache::new();
-    draw(shared, wake, |page, w, h| {
-        let image = guarded(|| render_page(pdf, &cache, page, w, h));
+    draw(shared, wake, |page, w, h, kind| {
+        let image = guarded(|| match kind {
+            Kind::Shape => render_shape(pdf, &cache, page, w, h),
+            _ => render_page(pdf, &cache, page, w, h).map(|i| (i, crate::motion::FULL)),
+        });
         if image.is_none() {
             cache = RenderCache::new();
         }
@@ -217,7 +335,7 @@ fn scaled(img: &Image, w: u32, h: u32) -> Option<Image> {
 fn draw(
     shared: &Shared,
     wake: &dyn Fn(),
-    mut page_image: impl FnMut(usize, u32, u32) -> Option<Image>,
+    mut page_image: impl FnMut(usize, u32, u32, Kind) -> Option<(Image, [f32; 4])>,
 ) {
     loop {
         let job = {
@@ -240,15 +358,18 @@ fn draw(
             }
         };
         let (page, w, h, kind) = job;
-        let image = page_image(page, w, h);
+        let image = page_image(page, w, h, kind);
         let failed = image.is_none();
+        let (image, rect) = image.unwrap_or_else(|| (Image::black(w, h), crate::motion::FULL));
         {
             let mut b = shared.board();
             b.busy = None;
             b.done.push(Rendered {
                 page,
                 kind,
-                image: image.unwrap_or_else(|| Image::black(w, h)),
+                image,
+                of: (w, h),
+                rect,
                 failed,
             });
         }
@@ -282,8 +403,9 @@ impl Deck {
         let img = opened.unwrap_or_else(|| Err("This picture is damaged.".into()))?;
         let size = Some((img.w as f32, img.h as f32));
         Self::start(1, size, move |sh| {
-            draw(sh, &wake, |page, w, h| {
-                (page == 0).then(|| scaled(&img, w, h)).flatten()
+            draw(sh, &wake, |page, w, h, _| {
+                let image = (page == 0).then(|| scaled(&img, w, h)).flatten()?;
+                Some((image, crate::motion::FULL))
             });
         })
     }
@@ -315,16 +437,14 @@ impl Deck {
 
     /// The output pictures needed now, the most urgent first. What was asked for before and is
     /// not in the list is no longer needed.
-    pub fn want(&self, jobs: &[(usize, u32, u32)]) {
+    pub fn want(&self, jobs: &[(usize, u32, u32, Kind)]) {
         let mut b = self.shared.board();
         let mut list: Vec<Job> = Vec::new();
-        for (p, w, h) in jobs {
-            let j = (*p, (*w).max(16), (*h).max(16), Kind::Full);
+        for (p, w, h, kind) in jobs {
+            let j = (*p, (*w).max(16), (*h).max(16), *kind);
             let there = b.busy == Some(j)
                 || list.contains(&j)
-                || b.done
-                    .iter()
-                    .any(|d| (d.page, d.image.w, d.image.h, d.kind) == j);
+                || b.done.iter().any(|d| (d.page, d.of.0, d.of.1, d.kind) == j);
             if !there {
                 list.push(j);
             }
@@ -395,7 +515,7 @@ mod tests {
         };
         let deck = Deck::open(bytes, || {}).unwrap();
         assert_eq!(deck.pages, 3);
-        deck.want(&[(1, 400, 400)]);
+        deck.want(&[(1, 400, 400, Kind::Full)]);
         let r = loop {
             if let Some(r) = deck.poll().pop() {
                 break r;
@@ -425,7 +545,7 @@ mod tests {
             let bytes = bytes.into_inner();
             let deck = Deck::open_picture(&bytes, || {}).unwrap();
             assert_eq!((deck.pages, deck.aspect), (1, 2.0));
-            deck.want(&[(0, 160, 160)]);
+            deck.want(&[(0, 160, 160, Kind::Full)]);
             let r = next(&deck).remove(0);
             let at = |x: usize, y: usize| &r.image.rgba[(y * 160 + x) * 4..][..4];
             assert!(!r.failed);
@@ -456,10 +576,15 @@ mod tests {
     fn the_first_picture_wanted_comes_first() {
         let bytes = crate::app::test_pdf(9);
         let deck = Deck::open(bytes, || {}).unwrap();
-        deck.want(&[(0, 640, 360), (1, 640, 360), (2, 640, 360), (3, 640, 360)]);
+        deck.want(&[
+            (0, 640, 360, Kind::Full),
+            (1, 640, 360, Kind::Full),
+            (2, 640, 360, Kind::Full),
+            (3, 640, 360, Kind::Full),
+        ]);
         // Before those are done: somewhere else.
         for _ in 0..50 {
-            deck.want(&[(7, 640, 360), (8, 640, 360)]);
+            deck.want(&[(7, 640, 360, Kind::Full), (8, 640, 360, Kind::Full)]);
         }
         let mut pages = Vec::new();
         while !pages.contains(&8) {
@@ -478,7 +603,7 @@ mod tests {
     #[test]
     fn a_page_that_cannot_be_drawn_is_black_and_the_others_still_come() {
         let deck = Deck::open(crate::app::test_pdf(2), || {}).unwrap();
-        deck.want(&[(5, 64, 36), (1, 64, 36)]);
+        deck.want(&[(5, 64, 36, Kind::Full), (1, 64, 36, Kind::Full)]);
         let mut r = next(&deck);
         while r.len() < 2 {
             r.extend(next(&deck));
@@ -506,7 +631,7 @@ mod tests {
                 }
             }
             if let Ok(d) = Deck::open(bytes, || {}) {
-                d.want(&[(0, 64, 36), (d.pages - 1, 64, 36)]);
+                d.want(&[(0, 64, 36, Kind::Full), (d.pages - 1, 64, 36, Kind::Full)]);
                 let _ = next(&d);
             }
         }

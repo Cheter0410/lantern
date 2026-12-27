@@ -2275,7 +2275,7 @@ dependencies = [
 
 [[package]]
 name = "lantern"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "chrono",
  "cpal",
@@ -4059,7 +4059,7 @@ dependencies = [
 
 [[package]]
 name = "sm-mdns"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "gethostname",
  "mdns-sd",
@@ -4070,7 +4070,7 @@ dependencies = [
 
 [[package]]
 name = "sm-rtpmidi"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "thiserror 2.0.21",
  "tracing",
@@ -4078,7 +4078,7 @@ dependencies = [
 
 [[package]]
 name = "sm-timecode"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "serde",
  "serde_json",

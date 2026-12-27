@@ -184,6 +184,8 @@ pub struct Scene {
     pub current: Option<Image>,
     pub since: Instant,
     pub fade: f32,
+    /// How `current` comes (none: a fade).
+    pub motion: Option<Arc<crate::motion::Motion>>,
     pub black_from: f32,
     pub black_to: f32,
     pub black_since: Instant,
@@ -208,6 +210,39 @@ impl Scene {
             (self.black_since.elapsed().as_secs_f32() / self.black_fade.max(0.001)).clamp(0.0, 1.0);
         self.black_from + (self.black_to - self.black_from) * t
     }
+}
+
+/// The picture of a scene with a motion in it at `mix`.
+fn compose_motion(
+    s: &Scene,
+    m: &crate::motion::Motion,
+    mix: f32,
+    w: u32,
+    h: u32,
+    out: &mut Vec<u8>,
+) {
+    use crate::motion::{draw, Src};
+    let part = |v: &Option<(Image, (u32, u32))>| {
+        v.as_ref().map(|(i, (x, y))| {
+            let (x, y) = (*x as f32, *y as f32);
+            let (w, h) = (w as f32, h as f32);
+            [x / w, y / h, (x + i.w as f32) / w, (y + i.h as f32) / h]
+        })
+    };
+    let parts = m.frame_with(
+        mix,
+        w as f32 / h as f32,
+        part(&s.previous_video),
+        part(&s.current_video),
+    );
+    let pic = |src| match src {
+        Src::Prev => s.previous.as_ref(),
+        Src::Cur => s.current.as_ref(),
+        Src::Pic(i) => m.pics.get(i).map(|p| &p.image),
+        Src::PrevVideo => s.previous_video.as_ref().map(|v| &v.0),
+        Src::CurVideo => s.current_video.as_ref().map(|v| &v.0),
+    };
+    draw(&parts, m.area, pic, s.black(), w, h, out);
 }
 
 /// `out = (a·(1-m) + b·m)·(1-black)`; a missing picture is black.
@@ -357,6 +392,14 @@ impl Sender {
                             test_frame += 1;
                             buf.clear();
                             buf.extend_from_slice(pattern.pixels());
+                        }
+                        Some(Scene {
+                            motion: Some(ref m),
+                            ..
+                        }) if s.as_ref().is_some_and(|s| s.mix() < 1.0) => {
+                            if let Some(s) = &s {
+                                compose_motion(s, m, s.mix(), w, h, &mut buf);
+                            }
                         }
                         Some(s) => compose(
                             with(&s.previous, &s.previous_video).as_ref(),

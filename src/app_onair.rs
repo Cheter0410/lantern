@@ -21,6 +21,8 @@ pub(super) struct OnAir {
     /// The transition to `cur`.
     pub since: Option<Instant>,
     pub fade: f32,
+    /// How `cur` comes (none: a fade).
+    pub motion: Option<Moving>,
     /// The show is further on than the picture.
     pub waiting: bool,
 }
@@ -34,7 +36,6 @@ impl OnAir {
         }
     }
 
-    #[cfg(test)]
     pub fn page_now(&self) -> Option<usize> {
         self.page
     }
@@ -49,6 +50,7 @@ impl App {
     pub(super) fn update_on_air(&mut self) {
         let page = self.live_page();
         let size = self.output_size();
+        let motion = self.motion_now(page);
         let p = &self.player;
         let a = &mut self.on_air;
         match page {
@@ -58,6 +60,7 @@ impl App {
                     a.page = None;
                     a.since = Some(p.since);
                     a.fade = p.fade;
+                    a.motion = None;
                 }
                 a.waiting = false;
             }
@@ -75,7 +78,8 @@ impl App {
                     a.page = Some(n);
                     // It had to wait: the transition begins now.
                     a.since = Some(if a.waiting { Instant::now() } else { p.since });
-                    a.fade = p.fade;
+                    a.fade = motion.as_ref().map_or(p.fade, |m| m.motion.len);
+                    a.motion = motion;
                     a.waiting = false;
                 }
                 None => a.waiting = true,
@@ -83,6 +87,7 @@ impl App {
         }
         if a.mix() >= 1.0 {
             a.prev = None;
+            a.motion = None;
         }
         // The output has another size: NDI needs the picture in it right away.
         for f in [&mut a.cur, &mut a.prev].into_iter().flatten() {

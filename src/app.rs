@@ -2,6 +2,7 @@
 //! and the outputs (full-screen display, NDI).
 
 use crate::deck::{self, Deck, Image, Kind};
+use crate::motion::{Dir, Fx};
 use crate::office::{self, InstallState};
 use crate::osc::{self, Command};
 use crate::pptx::{self, SlideInfo, Transition};
@@ -21,6 +22,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 pub(crate) use crate::theme::*;
 use displays::Disp;
+use motionui::{paint_on_air, Moving, Shape};
 use onair::Full;
 #[cfg(test)]
 pub(crate) use tests::pdf as test_pdf;
@@ -148,6 +150,10 @@ pub struct App {
     /// Pictures by page of the PDF (a slide has a page per build step).
     thumbs: HashMap<usize, TextureHandle>,
     fulls: HashMap<usize, Full>,
+    /// Shapes cut out for the next motions, by page (none: it can't be drawn).
+    shapes: HashMap<usize, Option<Shape>>,
+    /// The first page after those of the slides.
+    extra_from: usize,
     next_pic: u64,
     on_air: onair::OnAir,
     full_size: (u32, u32),
@@ -246,6 +252,8 @@ impl App {
             mtime_rx: None,
             thumbs: HashMap::new(),
             fulls: HashMap::new(),
+            shapes: HashMap::new(),
+            extra_from: 0,
             next_pic: 1,
             on_air: onair::OnAir::default(),
             full_size: (0, 0),
@@ -405,6 +413,7 @@ impl App {
         self.prev_video = None;
         self.thumbs.clear();
         self.fulls.clear();
+        self.shapes.clear();
     }
 
     /// (Re)load the presentation of the show in the background.
@@ -432,22 +441,6 @@ impl App {
                 } else {
                     None
                 };
-                // Builds: a copy with a slide for each step goes to LibreOffice.
-                let mut source = path.clone();
-                if let Some(i) = info.as_mut() {
-                    if i.slides.iter().any(|s| !s.builds.is_empty()) {
-                        let copy = office::fingerprint(&path)
-                            .map(|f| office::cache_dir().join("builds").join(format!("{f}.pptx")));
-                        match copy.and_then(|c| builds::expand(&path, &c).map(|_| c)) {
-                            Ok(c) => source = c,
-                            Err(_) => {
-                                for s in &mut i.slides {
-                                    s.builds.clear();
-                                }
-                            }
-                        }
-                    }
-                }
                 if crate::showfolder::is_picture(&path) {
                     let bytes =
                         std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -455,19 +448,41 @@ impl App {
                     let deck = Deck::open_picture(&bytes, move || c2.request_repaint())?;
                     return Ok((path.clone(), None, deck, Vec::new()));
                 }
-                let pdf = if is_pdf {
-                    path.clone()
-                } else {
-                    office::to_pdf(&source, &|s| {
-                        if let Ok(mut g) = st.lock() {
-                            *g = s;
-                        }
-                        c.request_repaint();
-                    })?
+                let say = |s| {
+                    if let Ok(mut g) = st.lock() {
+                        *g = s;
+                    }
+                    c.request_repaint();
                 };
-                let bytes = std::fs::read(&pdf).map_err(|e| format!("{}: {e}", pdf.display()))?;
-                let c2 = c.clone();
-                let deck = Deck::open(bytes, move || c2.request_repaint())?;
+                let open = |pdf: &Path| {
+                    let bytes =
+                        std::fs::read(pdf).map_err(|e| format!("{}: {e}", pdf.display()))?;
+                    let c2 = c.clone();
+                    Deck::open(bytes, move || c2.request_repaint())
+                };
+                let mut made = None;
+                if let Some(i) = info.as_mut() {
+                    if i.slides.iter().any(builds::needs_copy) {
+                        // Builds and motion: a copy with more slides goes to LibreOffice. If it
+                        // can't do that one: without what moves.
+                        let whole = expanded(&path, i, true, &say, &open);
+                        made = match whole {
+                            Some(Err(_)) if i.extra > 0 => expanded(&path, i, false, &say, &open),
+                            r => r,
+                        };
+                        if made.is_none() {
+                            i.planned(builds::Copy::default());
+                            for s in &mut i.slides {
+                                s.builds.clear();
+                            }
+                        }
+                    }
+                }
+                let deck = match made {
+                    Some(d) => d?,
+                    None if is_pdf => open(&path)?,
+                    None => open(&office::to_pdf(&path, &say)?)?,
+                };
                 let clips = match &info {
                     Some(i) => video::prepare_clips(&path, i, &|s| {
                         if let Ok(mut g) = st.lock() {
@@ -501,7 +516,9 @@ impl App {
             }
         };
         let visible = info.as_ref().map(|i| i.visible()).unwrap_or_default();
-        let pages_of = |v: &[SlideInfo]| v.iter().map(|s| s.builds.len() + 1).sum::<usize>();
+        let extra = info.as_ref().map_or(0, |i| i.extra);
+        let pages_of =
+            |v: &[SlideInfo]| v.iter().map(|s| s.builds.len() + 1).sum::<usize>() + extra;
         self.slides = if pages_of(&visible) == deck.pages || visible.len() == deck.pages {
             visible
         } else {
@@ -514,6 +531,7 @@ impl App {
                     transition: Transition::Cut,
                     video: None,
                     builds: Vec::new(),
+                    morph: None,
                 })
                 .collect()
         };
@@ -528,7 +546,7 @@ impl App {
         if self.saved.as_ref().is_some_and(|s| s.slides.is_empty()) {
             self.saved = Some(self.show.clone());
         }
-        self.set_pages(deck.pages);
+        self.set_pages(deck.pages, extra);
         let tw = 320u32;
         let th = (tw as f32 / deck.aspect).round() as u32;
         // The list shows each slide finished.
@@ -537,6 +555,7 @@ impl App {
         }
         self.thumbs.clear();
         self.fulls.clear();
+        self.shapes.clear();
         if let Some(c) = self.player.current {
             // The slide on the outputs stays the same one when others came or went before it.
             let now = from
@@ -671,6 +690,7 @@ impl App {
         match self.show.slides.get(i).map(|s| s.transition) {
             Some(TransitionCfg::Cut) => Transition::Cut,
             Some(TransitionCfg::Fade(s)) => Transition::Fade(s),
+            Some(TransitionCfg::Effect(fx, s)) => Transition::Effect(fx, s),
             _ => self
                 .slides
                 .get(i)
@@ -750,13 +770,20 @@ impl App {
         let size = self.output_size();
         if size != self.full_size {
             self.fulls.clear();
+            self.shapes.clear();
             self.full_size = size;
         }
+        // What moves with the next GO and the one after it.
+        let (moving, later) = self.motions_ahead();
+        let now = self.motion_pending();
         let Some(deck) = &self.deck else { return };
         let mut want: Vec<usize> = Vec::new();
         want.extend(self.live_page());
         want.extend(self.prev_page());
         want.extend(self.cue_page(self.next_cue()));
+        want.extend(moving.pages.iter().copied());
+        // The shapes come after these.
+        let urgent = want.len();
         want.extend(self.next_index().map(|n| self.page_at(n, 0)));
         if let Some(c) = self.player.current {
             // GO− and the one after next.
@@ -770,28 +797,59 @@ impl App {
             }
         }
         want.extend(self.selected.map(|s| self.full_page(s)));
-        want.retain(|p| *p < deck.pages);
+        want.extend(later.pages.iter().copied());
         // In this order: the slide jumped to first.
-        let jobs: Vec<_> = want
-            .iter()
-            .filter(|p| !self.fulls.contains_key(p))
-            .map(|p| (*p, size.0, size.1))
+        let mut jobs: Vec<(usize, Kind)> = want.iter().map(|p| (*p, Kind::Full)).collect();
+        let shapes = moving.shapes.iter().map(|p| (*p, Kind::Shape));
+        jobs.splice(urgent..urgent, shapes);
+        jobs.extend(later.shapes.iter().map(|p| (*p, Kind::Shape)));
+        jobs.retain(|(p, kind)| {
+            *p < deck.pages
+                && match kind {
+                    Kind::Shape => !self.shapes.contains_key(p),
+                    _ => !self.fulls.contains_key(p),
+                }
+        });
+        let jobs: Vec<_> = jobs
+            .into_iter()
+            .map(|(p, kind)| (p, size.0, size.1, kind))
             .collect();
         deck.want(&jobs);
         if self.fulls.len() > 8 {
-            self.fulls.retain(|p, _| want.contains(p));
+            self.fulls
+                .retain(|p, _| want.contains(p) || now.pages.contains(p));
         }
+        let wanted = [&now, &moving, &later];
+        self.shapes
+            .retain(|p, _| wanted.iter().any(|a| a.shapes.contains(p)));
     }
 
     fn receive_pictures(&mut self, ctx: &egui::Context) {
         let Some(deck) = &self.deck else { return };
         let mut failed = None;
         for r in deck.poll() {
-            let ci = egui::ColorImage::from_rgba_unmultiplied(
-                [r.image.w as usize, r.image.h as usize],
-                &r.image.rgba,
-            );
+            let size = [r.image.w as usize, r.image.h as usize];
+            let ci = match r.kind {
+                Kind::Shape => egui::ColorImage::from_rgba_premultiplied(size, &r.image.rgba),
+                _ => egui::ColorImage::from_rgba_unmultiplied(size, &r.image.rgba),
+            };
             match r.kind {
+                Kind::Shape => {
+                    // One that can't be drawn is left out: its motion becomes a fade.
+                    if r.of != self.full_size {
+                        continue;
+                    }
+                    let shape = (!r.failed).then(|| Shape {
+                        tex: ctx.load_texture(
+                            format!("shape-{}", r.page),
+                            ci,
+                            egui::TextureOptions::LINEAR,
+                        ),
+                        image: r.image,
+                        rect: r.rect,
+                    });
+                    self.shapes.insert(r.page, shape);
+                }
                 Kind::Thumb => {
                     let t = ctx.load_texture(
                         format!("thumb-{}", r.page),
@@ -904,6 +962,7 @@ impl App {
             current: a.cur.as_ref().map(|f| f.image.clone()),
             since: a.since.unwrap_or(p.since),
             fade: a.fade,
+            motion: a.motion.as_ref().map(|m| m.motion.clone()),
             black_from: p.black_level(),
             black_to: p.black_level(),
             black_since: Instant::now(),
@@ -1056,6 +1115,11 @@ impl App {
             self.on_air.cur.as_ref().map(|f| f.tex.clone()),
         );
         let (mut mix, mut black) = (self.on_air.mix(), self.player.black_level());
+        let motion = self
+            .on_air
+            .motion
+            .clone()
+            .filter(|_| self.test.tex.is_none());
         let (pv, cv) = self.overlays();
         let (mut pv, mut cv) = (pv.cloned(), cv.cloned());
         if let Some(t) = &self.test.tex {
@@ -1095,9 +1159,10 @@ impl App {
                 |ui, _| {
                     let rect = ui.ctx().content_rect();
                     let painter = ui.ctx().layer_painter(egui::LayerId::background());
-                    paint_output(
+                    paint_on_air(
                         &painter,
                         rect,
+                        motion.as_ref(),
                         prev.as_ref(),
                         cur.as_ref(),
                         mix,
@@ -1669,9 +1734,10 @@ impl App {
                     Some(t) => {
                         paint_output(ui.painter(), r, None, Some(t), 1.0, 0.0, None, None);
                     }
-                    None => paint_output(
+                    None => paint_on_air(
                         ui.painter(),
                         r,
+                        self.on_air.motion.as_ref(),
                         self.on_air.prev.as_ref().map(|f| &f.tex),
                         self.on_air.cur.as_ref().map(|f| &f.tex),
                         self.on_air.mix(),
@@ -2035,6 +2101,7 @@ impl App {
             TransitionCfg::FromFile => 0,
             TransitionCfg::Cut => 1,
             TransitionCfg::Fade(_) => 2,
+            TransitionCfg::Effect(..) => 3,
         };
         segmented(
             ui,
@@ -2043,11 +2110,18 @@ impl App {
                 (0, Icon::File, "As in file"),
                 (1, Icon::Right, "Cut"),
                 (2, Icon::Light, "Fade"),
+                (3, Icon::Next, "Effect"),
             ],
         );
         let mut secs = match cfg.transition {
-            TransitionCfg::Fade(s) => s,
+            TransitionCfg::Fade(s) | TransitionCfg::Effect(_, s) => s,
             _ => 0.7,
+        };
+        let mut fx = match (cfg.transition, file_t) {
+            (TransitionCfg::Effect(fx, _), _) => fx,
+            // Changing the one of the file starts with it.
+            (_, Transition::Effect(fx, _)) if fx != Fx::Morph => fx,
+            _ => Fx::Push(Dir::Left),
         };
         match kind {
             0 => {
@@ -2055,12 +2129,21 @@ impl App {
                     RichText::new(match file_t {
                         Transition::Cut => "In the file: cut".to_string(),
                         Transition::Fade(s) => format!("In the file: fade {s:.1} s"),
+                        Transition::Effect(fx, s) => {
+                            let way = fx.variants().into_iter().find(|(f, _)| *f == fx);
+                            let way = way
+                                .map_or(String::new(), |(_, w)| format!(" ({})", w.to_lowercase()));
+                            format!("In the file: {}{way} {s:.1} s", fx.name().to_lowercase())
+                        }
                     })
                     .small()
                     .color(MUTED),
                 );
             }
-            2 => {
+            2 | 3 => {
+                if kind == 3 {
+                    effect_choice(ui, &mut fx);
+                }
                 ui.add(
                     egui::Slider::new(&mut secs, 0.1..=5.0)
                         .suffix(" s")
@@ -2072,6 +2155,7 @@ impl App {
         cfg.transition = match kind {
             1 => TransitionCfg::Cut,
             2 => TransitionCfg::Fade(secs),
+            3 => TransitionCfg::Effect(fx, secs),
             _ => TransitionCfg::FromFile,
         };
         self.inspector_video(ui, i);
@@ -2865,6 +2949,64 @@ fn full_uv() -> Rect {
     Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
 }
 
+/// The deck of the copy with a slide for each build, and with `motion` pages for what moves.
+/// None: no copy can be made.
+fn expanded(
+    path: &Path,
+    info: &mut pptx::Info,
+    motion: bool,
+    say: &dyn Fn(String),
+    open: &dyn Fn(&Path) -> Result<Deck, String>,
+) -> Option<Result<Deck, String>> {
+    let f = office::fingerprint(path).ok()?;
+    let copy = office::cache_dir().join("builds").join(format!("{f}.pptx"));
+    info.planned(builds::expand(path, &copy, motion).ok()?);
+    let deck = office::to_pdf(&copy, say).and_then(|p| open(&p));
+    let visible = info.slides.iter().filter(|s| !s.hidden);
+    let pages = visible.map(|s| s.builds.len() + 1).sum::<usize>() + info.extra;
+    Some(match deck {
+        Ok(d) if motion && d.pages != pages => Err("pages are missing".into()),
+        d => d,
+    })
+}
+
+/// The effect of a transition and which way it runs.
+fn effect_choice(ui: &mut egui::Ui, fx: &mut Fx) {
+    let kind = |f: &Fx| std::mem::discriminant(f);
+    egui::ComboBox::from_id_salt("transitionfx")
+        .selected_text(fx.name())
+        .width(180.0)
+        .show_ui(ui, |ui| {
+            for f in Fx::CHOICES {
+                if ui
+                    .selectable_label(kind(&f) == kind(fx), f.name())
+                    .clicked()
+                    && kind(&f) != kind(fx)
+                {
+                    *fx = f;
+                }
+            }
+        });
+    let ways = fx.variants();
+    if ways.is_empty() {
+        return;
+    }
+    let now = ways.iter().find(|(f, _)| f == fx).map(|(_, n)| *n);
+    // A direction that only files have.
+    let now = now.unwrap_or(match fx {
+        Fx::Push(d) | Fx::Wipe(d) | Fx::Cover(d) | Fx::Uncover(d) => d.label(),
+        _ => "As in file",
+    });
+    egui::ComboBox::from_id_salt("transitionway")
+        .selected_text(now)
+        .width(180.0)
+        .show_ui(ui, |ui| {
+            for (f, name) in ways {
+                ui.selectable_value(fx, f, name);
+            }
+        });
+}
+
 /// Draw the output picture: previous slide, the current one faded over it, blackout on top.
 #[allow(clippy::too_many_arguments)]
 fn paint_output(
@@ -3618,6 +3760,8 @@ mod displays;
 mod health;
 #[path = "app_log.rs"]
 mod logui;
+#[path = "app_motion.rs"]
+mod motionui;
 #[path = "app_onair.rs"]
 mod onair;
 #[path = "app_preview.rs"]

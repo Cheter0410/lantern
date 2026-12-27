@@ -5,9 +5,12 @@
 //! points not there yet are made invisible (so nothing else moves) – and
 //! GO goes through the steps before the next slide.
 //!
-//! The motion of an effect (fly in, zoom …) is not played: a build appears
-//! with a short fade, or at once for PowerPoint's "Appear".
+//! Shapes that fly in, zoom, wipe … get pictures of their own to move
+//! (`layers.rs`); what only appears or fades needs none. The copy also has the
+//! pages for Morph.
 
+use crate::layers::{plan_builds, plan_morph, BuildPlan, MorphPlan, Pages, Slide};
+use crate::motion::{Dir, Mask, ObjFx, Outline};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::ops::Range;
@@ -26,6 +29,11 @@ pub struct Effect {
     pub target: Target,
     /// Entrance (else exit).
     pub entr: bool,
+    pub fx: ObjFx,
+    /// Seconds after the click.
+    pub start: f32,
+    /// Seconds it takes.
+    pub len: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +41,21 @@ pub struct Click {
     pub effects: Vec<Effect>,
     /// Seconds of the fade (0: at once).
     pub fade: f32,
+}
+
+impl Click {
+    /// Seconds until everything is in its place.
+    pub fn len(&self) -> f32 {
+        self.effects
+            .iter()
+            .fold(0.05, |m, e| m.max(e.start + e.len))
+    }
+
+    /// More than a plain fade of the whole picture.
+    pub fn moves(&self) -> bool {
+        let still = |e: &Effect| matches!(e.fx, ObjFx::Appear | ObjFx::Fade);
+        self.effects.iter().any(|e| !still(e) || e.start > 0.02)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -43,8 +66,68 @@ pub struct Builds {
     pub clicks: Vec<Click>,
 }
 
-fn named<'a, 'i>(n: roxmltree::Node<'a, 'i>, name: &str) -> Option<roxmltree::Node<'a, 'i>> {
+pub(crate) fn named<'a, 'i>(
+    n: roxmltree::Node<'a, 'i>,
+    name: &str,
+) -> Option<roxmltree::Node<'a, 'i>> {
     n.children().find(|c| c.tag_name().name() == name)
+}
+
+/// Longest wait and longest effect taken from a file, in seconds.
+const MAX_WAIT: f32 = 60.0;
+
+/// PowerPoint's number of an effect and its direction.
+fn effect_of(preset: &str, sub: u32, filter: Option<&str>) -> ObjFx {
+    // Where it comes from; things move the other way.
+    let dir = match sub {
+        1 => Dir::Down,
+        2 => Dir::Left,
+        8 => Dir::Right,
+        9 => Dir::RightDown,
+        3 => Dir::LeftDown,
+        12 => Dir::RightUp,
+        6 => Dir::LeftUp,
+        _ => Dir::Up,
+    };
+    // 5 and 10 are upright and level, in the lower bits of the number.
+    let vertical = sub & 0xF == 5;
+    let mask = match preset {
+        "1" => return ObjFx::Appear,
+        // Fly In, Crawl In, Peek In, Rise Up.
+        "2" | "7" | "12" => return ObjFx::Fly(dir),
+        "26" | "37" | "42" => return ObjFx::Float(Dir::Up),
+        "47" => return ObjFx::Float(Dir::Down),
+        "23" => return ObjFx::Zoom { fade: false },
+        "53" | "50" => return ObjFx::Zoom { fade: true },
+        "31" | "49" => return ObjFx::Turn,
+        "19" | "45" => return ObjFx::Swivel,
+        "3" => Mask::Blinds { vertical },
+        "4" => Mask::Grow(Outline::Box),
+        "5" => Mask::Checker { vertical },
+        "6" => Mask::Grow(Outline::Circle),
+        "8" | "13" => Mask::Grow(Outline::Diamond),
+        "9" => Mask::Dissolve,
+        "14" => Mask::Bars { vertical },
+        "16" => Mask::Split {
+            vertical: filter.map_or(vertical, |f| f.contains("Vertical")),
+            out: filter.is_some_and(|f| f.contains("out")),
+        },
+        "18" => Mask::Wipe(dir),
+        "20" => Mask::Wheel(2),
+        "21" => Mask::Wheel(sub.clamp(1, 8) as u8),
+        "22" => Mask::Wipe(dir),
+        _ => return ObjFx::Fade,
+    };
+    ObjFx::Mask(mask)
+}
+
+/// Milliseconds an animation waits for before it begins.
+fn delay(ctn: roxmltree::Node) -> f32 {
+    named(ctn, "stCondLst")
+        .into_iter()
+        .flat_map(|l| l.children())
+        .filter_map(|c| c.attribute("delay")?.parse::<f32>().ok())
+        .fold(0.0, f32::max)
 }
 
 /// The builds of a slide (`p:timing`, main sequence).
@@ -92,27 +175,48 @@ pub fn parse(doc: &roxmltree::Document) -> Builds {
                         r.attribute("end")?.parse().ok()?,
                     ))
                 });
+            // Its own wait and those of the groups around it.
+            let start: f32 = e
+                .ancestors()
+                .take_while(|n| *n != ctn)
+                .filter(|n| n.tag_name().name() == "cTn")
+                .map(delay)
+                .sum();
+            // PowerPoint first makes the shape visible, with a `p:set` of 1 ms: that is not the
+            // length of the effect.
+            let len = e
+                .descendants()
+                .skip(1)
+                .filter(|n| {
+                    n.tag_name().name() == "cTn"
+                        && !n.ancestors().any(|a| a.tag_name().name() == "set")
+                })
+                .filter_map(|n| Some(delay(n) + n.attribute("dur")?.parse::<f32>().ok()?))
+                .fold(0.0, f32::max);
+            let filter = e.descendants().find_map(|n| n.attribute("filter"));
+            let sub = e
+                .attribute("presetSubtype")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            let fx = effect_of(e.attribute("presetID").unwrap_or_default(), sub, filter);
+            let len = match fx {
+                ObjFx::Appear => 0.001,
+                _ if len > 1.0 => (len / 1000.0).clamp(0.05, MAX_WAIT),
+                _ => 0.5,
+            };
             effects.push(Effect {
                 target: Target {
                     spid: spid.to_string(),
                     paras,
                 },
                 entr: e.attribute("presetClass") == Some("entr"),
+                fx,
+                start: (start / 1000.0).clamp(0.0, MAX_WAIT),
+                len,
             });
             if e.attribute("presetID") != Some("1") {
                 all_appear = false;
-                // PowerPoint first makes the shape visible, with a `p:set` of 1 ms: that is not
-                // the length of the effect.
-                let dur = e
-                    .descendants()
-                    .skip(1)
-                    .filter(|n| {
-                        n.tag_name().name() == "cTn"
-                            && !n.ancestors().any(|a| a.tag_name().name() == "set")
-                    })
-                    .find_map(|n| n.attribute("dur")?.parse::<f32>().ok())
-                    .unwrap_or(500.0);
-                fade = fade.max((dur / 1000.0).clamp(0.2, 1.0));
+                fade = fade.max(len.clamp(0.2, 1.0));
             }
         }
         if effects.is_empty() {
@@ -128,7 +232,11 @@ pub fn parse(doc: &roxmltree::Document) -> Builds {
             b.auto.extend(effects);
         } else if let Some(last) = b.clicks.last_mut() {
             // After the click before (by itself): part of that step.
-            last.effects.extend(effects);
+            let after = last.len();
+            last.effects.extend(effects.into_iter().map(|mut e| {
+                e.start = (e.start + after).min(MAX_WAIT);
+                e
+            }));
         }
     }
     b
@@ -174,7 +282,7 @@ impl Builds {
 /// Invisible text (the space it takes stays).
 const CLEAR: &str =
     r#"<P:solidFill><P:srgbClr val="FFFFFF"><P:alpha val="0"/></P:srgbClr></P:solidFill>"#;
-const FILLS: &[&str] = &[
+pub(crate) const FILLS: &[&str] = &[
     "noFill",
     "solidFill",
     "gradFill",
@@ -184,7 +292,7 @@ const FILLS: &[&str] = &[
 ];
 const BULLETS: &[&str] = &["buNone", "buAutoNum", "buChar", "buBlip"];
 
-fn prefix_of(xml: &str, n: roxmltree::Node) -> String {
+pub(crate) fn prefix_of(xml: &str, n: roxmltree::Node) -> String {
     let s = &xml[n.range()];
     let name: String = s[1..]
         .chars()
@@ -195,7 +303,7 @@ fn prefix_of(xml: &str, n: roxmltree::Node) -> String {
         .unwrap_or_default()
 }
 
-fn qname(prefix: &str, local: &str) -> String {
+pub(crate) fn qname(prefix: &str, local: &str) -> String {
     if prefix.is_empty() {
         local.to_string()
     } else {
@@ -203,7 +311,7 @@ fn qname(prefix: &str, local: &str) -> String {
     }
 }
 
-fn start_tag_end(xml: &str, n: roxmltree::Node) -> usize {
+pub(crate) fn start_tag_end(xml: &str, n: roxmltree::Node) -> usize {
     let r = n.range();
     r.start + xml[r.clone()].find('>').map_or(0, |i| i + 1)
 }
@@ -211,7 +319,7 @@ fn start_tag_end(xml: &str, n: roxmltree::Node) -> usize {
 /// The element written again: children named in `remove` left out, `insert`
 /// put after the last child named in `after`, else before the first named in
 /// `before`, else at the start or the end.
-fn rewrite(
+pub(crate) fn rewrite(
     xml: &str,
     n: roxmltree::Node,
     remove: &[&str],
@@ -263,7 +371,11 @@ fn rewrite(
 }
 
 /// Edits that make a paragraph invisible: its text clear, no bullet.
-fn hide_paragraph(xml: &str, para: roxmltree::Node, edits: &mut Vec<(Range<usize>, String)>) {
+pub(crate) fn hide_paragraph(
+    xml: &str,
+    para: roxmltree::Node,
+    edits: &mut Vec<(Range<usize>, String)>,
+) {
     let a = prefix_of(xml, para);
     let clear = CLEAR.replace(
         "P:",
@@ -306,6 +418,37 @@ fn hide_paragraph(xml: &str, para: roxmltree::Node, edits: &mut Vec<(Range<usize
     }
 }
 
+/// The shape with this id. One inside mc:AlternateContent goes with its wrapper.
+pub(crate) fn shape<'a, 'i>(
+    doc: &'a roxmltree::Document<'i>,
+    spid: &str,
+) -> Option<roxmltree::Node<'a, 'i>> {
+    let c = doc
+        .descendants()
+        .find(|n| n.tag_name().name() == "cNvPr" && n.attribute("id") == Some(spid))?;
+    let s = c.parent()?.parent()?;
+    match s.parent() {
+        Some(p) if matches!(p.tag_name().name(), "Choice" | "Fallback") => p.parent(),
+        _ => Some(s),
+    }
+}
+
+/// The text with the edits made.
+pub(crate) fn apply(xml: &str, mut edits: Vec<(Range<usize>, String)>) -> String {
+    // Back to front; nested edits (a paragraph in a removed shape) are not made.
+    edits.sort_by_key(|(r, _)| std::cmp::Reverse((r.start, r.end)));
+    let mut out = xml.to_string();
+    let mut floor = usize::MAX;
+    for (r, s) in edits {
+        if r.end > floor {
+            continue;
+        }
+        out.replace_range(r.clone(), &s);
+        floor = r.start;
+    }
+    out
+}
+
 /// The slide with `hidden` left out or invisible, without its animations.
 pub fn variant(xml: &str, hidden: &[Target]) -> Result<String, String> {
     let doc = roxmltree::Document::parse(xml).map_err(|e| e.to_string())?;
@@ -313,26 +456,13 @@ pub fn variant(xml: &str, hidden: &[Target]) -> Result<String, String> {
     if let Some(t) = doc.descendants().find(|n| n.tag_name().name() == "timing") {
         edits.push((t.range(), String::new()));
     }
-    let shape = |spid: &str| {
-        let c = doc
-            .descendants()
-            .find(|n| n.tag_name().name() == "cNvPr" && n.attribute("id") == Some(spid))?;
-        let mut s = c.parent()?.parent()?;
-        // A shape inside mc:AlternateContent goes with its wrapper.
-        if let Some(p) = s.parent() {
-            if matches!(p.tag_name().name(), "Choice" | "Fallback") {
-                s = p.parent()?;
-            }
-        }
-        Some(s)
-    };
     let gone: Vec<&str> = hidden
         .iter()
         .filter(|t| t.paras.is_none())
         .map(|t| t.spid.as_str())
         .collect();
     for spid in &gone {
-        if let Some(s) = shape(spid) {
+        if let Some(s) = shape(&doc, spid) {
             edits.push((s.range(), String::new()));
         }
     }
@@ -341,7 +471,7 @@ pub fn variant(xml: &str, hidden: &[Target]) -> Result<String, String> {
         if gone.contains(&t.spid.as_str()) {
             continue;
         }
-        let Some(body) = shape(&t.spid).and_then(|s| named(s, "txBody")) else {
+        let Some(body) = shape(&doc, &t.spid).and_then(|s| named(s, "txBody")) else {
             continue;
         };
         for (i, para) in body
@@ -355,18 +485,7 @@ pub fn variant(xml: &str, hidden: &[Target]) -> Result<String, String> {
             }
         }
     }
-    // Back to front; nested edits (a paragraph in a removed shape) are not made.
-    edits.sort_by_key(|(r, _)| std::cmp::Reverse((r.start, r.end)));
-    let mut out = xml.to_string();
-    let mut floor = usize::MAX;
-    for (r, s) in edits {
-        if r.end > floor {
-            continue;
-        }
-        out.replace_range(r.clone(), &s);
-        floor = r.start;
-    }
-    Ok(out)
+    Ok(apply(xml, edits))
 }
 
 // ---------------------------------------------------------------- the copy
@@ -388,10 +507,98 @@ fn put(files: &mut Vec<(String, Vec<u8>)>, name: &str, data: Vec<u8>) {
     }
 }
 
-/// Write a copy of the presentation with a slide for each build step.
-/// Returns the steps of each slide in the order of the presentation (hidden
-/// slides too, with 0).
-pub fn expand(pptx: &Path, to: &Path) -> Result<Vec<usize>, String> {
+/// The entry of a new slide in the list of slides, made from another one.
+fn slide_entry(old: &str, old_rid: &str, rid: &str, id: u64) -> String {
+    let old_id = roxmltree::Document::parse(&format!("<x xmlns:r=\"r\" xmlns:p=\"p\">{old}</x>"))
+        .ok()
+        .and_then(|d| {
+            d.descendants()
+                .find(|n| n.tag_name().name() == "sldId")
+                .and_then(|n| {
+                    n.attributes()
+                        .find(|a| a.name() == "id" && a.namespace().is_none())
+                        .map(|a| a.value().to_string())
+                })
+        })
+        .unwrap_or_default();
+    old.replacen(&format!("\"{old_rid}\""), &format!("\"{rid}\""), 1)
+        .replacen(&format!(" id=\"{old_id}\""), &format!(" id=\"{id}\""), 1)
+}
+
+/// The copies share the notes page with the slide: that link is left out.
+fn without_notes(rels: String) -> String {
+    let edits = match roxmltree::Document::parse(&rels) {
+        Ok(d) => d
+            .descendants()
+            .filter(|n| {
+                n.tag_name().name() == "Relationship"
+                    && n.attribute("Type")
+                        .is_some_and(|t| t.ends_with("/notesSlide"))
+            })
+            .map(|n| (n.range(), String::new()))
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    apply(&rels, edits)
+}
+
+/// The targets of a part's relationships.
+fn targets(rels: &str) -> HashMap<String, String> {
+    let Ok(d) = roxmltree::Document::parse(rels) else {
+        return HashMap::new();
+    };
+    d.descendants()
+        .filter(|n| n.tag_name().name() == "Relationship")
+        .filter_map(|n| Some((n.attribute("Id")?.into(), n.attribute("Target")?.into())))
+        .collect()
+}
+
+struct Seen {
+    part: String,
+    xml: String,
+    rels: HashMap<String, String>,
+    hidden: Vec<Target>,
+}
+
+impl Seen {
+    fn slide(&self) -> Slide<'_> {
+        Slide {
+            part: &self.part,
+            xml: &self.xml,
+            rels: &self.rels,
+            hidden: self.hidden.clone(),
+        }
+    }
+}
+
+/// What the copy of the presentation holds.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Copy {
+    /// Each slide in the order of the presentation (hidden ones too).
+    pub slides: Vec<SlidePlan>,
+    /// Pages after those of the slides, for things that move.
+    pub extra: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SlidePlan {
+    pub steps: usize,
+    /// The motion of each step (none: a fade).
+    pub builds: Vec<Option<BuildPlan>>,
+    pub morph: Option<MorphPlan>,
+}
+
+/// More pages than this for moving things: the rest fades.
+const MAX_EXTRA: usize = 600;
+
+/// A slide needs pages in the copy: builds, or Morph.
+pub fn needs_copy(s: &crate::pptx::SlideInfo) -> bool {
+    !s.hidden && (!s.builds.is_empty() || s.transition.is_morph())
+}
+
+/// Write a copy of the presentation with a slide for each build step, and after all slides the
+/// pages for what moves (`motion`; else everything fades).
+pub fn expand(pptx: &Path, to: &Path, motion: bool) -> Result<Copy, String> {
     let file = std::fs::File::open(pptx).map_err(|e| format!("{}: {e}", pptx.display()))?;
     let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
@@ -451,14 +658,21 @@ pub fn expand(pptx: &Path, to: &Path) -> Result<Vec<usize>, String> {
             .unwrap_or(255)
             + 1
     };
-    let mut steps = Vec::new();
+    let mut plans: Vec<SlidePlan> = Vec::new();
+    let mut pages = Pages::default();
+    let size = {
+        let doc = roxmltree::Document::parse(&pres).map_err(|e| e.to_string())?;
+        crate::pptx::slide_size(&doc)
+    };
+    // The slide before, for Morph: part, text, relationships, and what is hidden at its end.
+    let mut before: Option<Seen> = None;
     let mut new_ids: Vec<(Range<usize>, String)> = Vec::new();
     let mut new_rels = String::new();
     let mut new_types = String::new();
     let mut n = 0;
     for (range, rid, part) in &order {
         let Some(xml) = text(&files, part) else {
-            steps.push(0);
+            plans.push(SlidePlan::default());
             continue;
         };
         let doc = roxmltree::Document::parse(&xml).map_err(|e| format!("{part}: {e}"))?;
@@ -466,12 +680,40 @@ pub fn expand(pptx: &Path, to: &Path) -> Result<Vec<usize>, String> {
             .root_element()
             .attribute("show")
             .is_some_and(|v| matches!(v, "0" | "false"));
-        let b = parse(&doc);
-        if hidden || b.steps() == 0 {
-            steps.push(0);
+        if hidden {
+            plans.push(SlidePlan::default());
             continue;
         }
-        steps.push(b.steps());
+        let b = parse(&doc);
+        let mut plan = SlidePlan {
+            steps: b.steps(),
+            ..SlidePlan::default()
+        };
+        let now = Seen {
+            part: part.clone(),
+            rels: targets(&text(&files, &crate::pptx::rels_of(part)).unwrap_or_default()),
+            hidden: b.hidden_at(b.steps()),
+            xml: xml.clone(),
+        };
+        if motion && pages.0.len() < MAX_EXTRA {
+            if let Some(a) = before
+                .as_ref()
+                .filter(|_| crate::pptx::transition(&doc).is_morph())
+            {
+                let new = Slide {
+                    hidden: b.hidden_at(0),
+                    ..now.slide()
+                };
+                plan.morph = plan_morph(&a.slide(), &new, size, &mut pages);
+            }
+            plan.builds = plan_builds(part, &xml, &b, &mut pages);
+        }
+        plan.builds.resize(b.steps(), None);
+        plans.push(plan);
+        before = Some(now);
+        if b.steps() == 0 {
+            continue;
+        }
         put(
             &mut files,
             part,
@@ -479,27 +721,7 @@ pub fn expand(pptx: &Path, to: &Path) -> Result<Vec<usize>, String> {
         );
         let stem = part.trim_end_matches(".xml");
         let rels = text(&files, &crate::pptx::rels_of(part)).unwrap_or_default();
-        // The copies share the notes page with the slide: leave that link out.
-        let rels = match roxmltree::Document::parse(&rels) {
-            Ok(d) => {
-                let mut r = rels.clone();
-                let mut cut: Vec<Range<usize>> = d
-                    .descendants()
-                    .filter(|n| {
-                        n.tag_name().name() == "Relationship"
-                            && n.attribute("Type")
-                                .is_some_and(|t| t.ends_with("/notesSlide"))
-                    })
-                    .map(|n| n.range())
-                    .collect();
-                cut.sort_by_key(|c| std::cmp::Reverse(c.start));
-                for c in cut {
-                    r.replace_range(c, "");
-                }
-                r
-            }
-            Err(_) => rels,
-        };
+        let rels = without_notes(rels);
         let id_text = &pres[range.clone()];
         let mut insert = String::new();
         for k in 1..=b.steps() {
@@ -523,34 +745,48 @@ pub fn expand(pptx: &Path, to: &Path) -> Result<Vec<usize>, String> {
             new_types.push_str(&format!(
                 r#"<Override PartName="/{new_part}" ContentType="{SLIDE_TYPE}"/>"#
             ));
-            let old_id = roxmltree::Document::parse(&format!(
-                "<x xmlns:r=\"r\" xmlns:p=\"p\">{id_text}</x>"
-            ))
-            .ok()
-            .and_then(|d| {
-                d.descendants()
-                    .find(|n| n.tag_name().name() == "sldId")
-                    .and_then(|n| {
-                        n.attributes()
-                            .find(|a| a.name() == "id" && a.namespace().is_none())
-                            .map(|a| a.value().to_string())
-                    })
-            })
-            .unwrap_or_default();
-            let entry = id_text
-                .replacen(&format!("\"{rid}\""), &format!("\"{new_rid}\""), 1)
-                .replacen(
-                    &format!(" id=\"{old_id}\""),
-                    &format!(" id=\"{next_id}\""),
-                    1,
-                );
+            let entry = slide_entry(id_text, rid, &new_rid, next_id);
             next_id += 1;
             insert.push_str(&entry);
         }
         new_ids.push((range.end..range.end, insert));
     }
+    // The pages for what moves, after the last slide.
+    if let Some((range, rid, _)) = order.iter().max_by_key(|(r, _, _)| r.end) {
+        let id_text = &pres[range.clone()];
+        let mut insert = String::new();
+        for (k, (part, xml)) in pages.0.iter().enumerate() {
+            let new_part = format!("{}-lantern{k}.xml", part.trim_end_matches(".xml"));
+            let rels = text(&files, &crate::pptx::rels_of(part)).unwrap_or_default();
+            put(&mut files, &new_part, xml.clone().into_bytes());
+            put(
+                &mut files,
+                &crate::pptx::rels_of(&new_part),
+                without_notes(rels).into_bytes(),
+            );
+            n += 1;
+            let new_rid = format!("rIdLanternBuild{n}");
+            let rel_target = new_part.strip_prefix("ppt/").unwrap_or(&new_part);
+            new_rels.push_str(&format!(
+                r#"<Relationship Id="{new_rid}" Type="{SLIDE_REL}" Target="{rel_target}"/>"#
+            ));
+            new_types.push_str(&format!(
+                r#"<Override PartName="/{new_part}" ContentType="{SLIDE_TYPE}"/>"#
+            ));
+            insert.push_str(&slide_entry(id_text, rid, &new_rid, next_id));
+            next_id += 1;
+        }
+        match new_ids.iter_mut().find(|(r, _)| r.start == range.end) {
+            Some((_, s)) => s.push_str(&insert),
+            None => new_ids.push((range.end..range.end, insert)),
+        }
+    }
+    let copy = Copy {
+        slides: plans,
+        extra: pages.0.len(),
+    };
     if n == 0 {
-        return Ok(steps);
+        return Err("nothing moves in this presentation".into());
     }
     new_ids.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
     for (r, s) in new_ids {
@@ -585,7 +821,7 @@ pub fn expand(pptx: &Path, to: &Path) -> Result<Vec<usize>, String> {
     }
     w.finish().map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, to).map_err(|e| e.to_string())?;
-    Ok(steps)
+    Ok(copy)
 }
 
 #[cfg(test)]
@@ -671,10 +907,16 @@ mod tests {
     fn expands_a_presentation() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/builds.pptx");
         let to = std::env::temp_dir().join(format!("lantern-builds-{}.pptx", std::process::id()));
-        assert_eq!(expand(&src, &to).unwrap(), [0, 4, 0]);
+        let copy = expand(&src, &to, true).unwrap();
+        let steps: Vec<_> = copy.slides.iter().map(|s| s.steps).collect();
+        assert_eq!(
+            (steps, copy.extra),
+            (vec![0, 4, 0], 0),
+            "only fades: no more pages"
+        );
         let first = std::fs::read(&to).unwrap();
         // The same again gives the same bytes (the PDF cache goes by them).
-        expand(&src, &to).unwrap();
+        expand(&src, &to, true).unwrap();
         assert_eq!(std::fs::read(&to).unwrap(), first);
         let info = crate::pptx::read(&to).unwrap();
         assert_eq!(info.slides.len(), 7, "slide 2 five times");
@@ -687,6 +929,43 @@ mod tests {
         );
         assert!(info.slides[3].notes.is_empty(), "notes stay with the slide");
         let _ = std::fs::remove_file(to);
+    }
+
+    #[test]
+    fn effects_have_their_kind_direction_and_time() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/motion.pptx");
+        let mut z = zip::ZipArchive::new(std::fs::File::open(src).unwrap()).unwrap();
+        let mut s = String::new();
+        z.by_name("ppt/slides/slide3.xml")
+            .unwrap()
+            .read_to_string(&mut s)
+            .unwrap();
+        let b = parse(&roxmltree::Document::parse(&s).unwrap());
+        let got: Vec<Vec<(ObjFx, bool, f32, f32)>> = b
+            .clicks
+            .iter()
+            .map(|c| {
+                c.effects
+                    .iter()
+                    .map(|e| (e.fx, e.entr, e.start, e.len))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                vec![(ObjFx::Fly(Dir::Right), true, 0.0, 1.0)],
+                vec![(ObjFx::Mask(Mask::Wipe(Dir::Right)), true, 0.0, 0.8)],
+                vec![
+                    (ObjFx::Float(Dir::Up), true, 0.0, 0.8),
+                    (ObjFx::Fade, true, 0.8, 0.6)
+                ],
+                vec![
+                    (ObjFx::Fly(Dir::Left), false, 0.0, 1.0),
+                    (ObjFx::Zoom { fade: true }, true, 0.2, 1.0)
+                ],
+            ]
+        );
     }
 
     #[test]

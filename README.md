@@ -10,9 +10,11 @@ in PowerPoint, Keynote or LibreOffice. Written in Rust (egui), for macOS, Window
 - **Live layout:** slide list with thumbnails, *On air* and *Next*, big GO+ and GO− (one slide back), blackout and reset (set apart on the right, blackout in red; on a row of their own in narrow windows), speaker
   notes, time on the slide, clock and timecode.
 - **Builds:** shapes and bullet points that come with a click in PowerPoint come with GO, step by
-  step (with a short fade), before the next slide.
+  step, before the next slide: they fade, fly, float, wipe, zoom or turn in (and out) as set there.
 - **Per slide:** triggered with **GO** (button, clicker, keyboard, OSC, Show Master) or at a
-  **timecode keyframe**; transition as in the file, cut, or fade with its own length.
+  **timecode keyframe**; transition as in the file, cut, fade, or another
+  effect (push, wipe, cover, uncover, split, zoom, dissolve …) with its own direction and length.
+- **Morph:** pictures, shapes and text that are on both slides move, grow and turn to their new place.
 - **Timecode in:** LTC on any audio input, MIDI timecode (MTC) on a MIDI input of this computer
   (e.g. the IAC bus on a Mac, loopMIDI on Windows, or a USB interface), or MTC over RTP-MIDI (Bonjour,
   so Show Master and Macs find the session "Lantern"). Jumps back locate to the right slide.
@@ -89,7 +91,11 @@ when built from source it uses an installed `ffmpeg` (e.g. `brew install ffmpeg`
 8-channel interface), sample rate (44.1 to 96 kHz or the device's own), fade length, a test tone (pink noise) and
 a level meter. With NDI on, the sound goes along with the picture too.
 
-Not yet: animations inside slides (a slide shows its final state).
+**What moves:** PowerPoint's effects in space (cube, page curl, vortex …) are played as the nearest flat one or as a
+fade. Morph moves whole pictures, shapes and text boxes; it does not reshape letters or outlines, and a shape that
+changes its look becomes the new one on the way. Not played: emphasis effects, motion paths and what starts by itself
+before the first click (the slide shows it finished). Lantern prepares the next moves ahead; with GO pressed faster than
+that a step fades, it never waits.
 
 
 ## NDI

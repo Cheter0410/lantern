@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.7.0
+
+- **Transitions from PowerPoint:** push, wipe, cover, uncover, split, zoom, shape, dissolve, blinds, checkerboard,
+  random bars, wheel and fade through black play as in the file, with their direction and length, on the displays and
+  over NDI. They always were a fade. Effects in space (cube, page curl …) become the nearest flat one.
+- **Per slide:** *Effect* chooses one of them in Lantern, with direction and length; also for PDFs. A show that uses it
+  needs Lantern 1.7 or newer to open.
+- **Shapes move with a click:** fly in, float in, wipe, zoom, grow and turn, swivel, split and more, for whole shapes and
+  single bullet points, coming and going, one after the other or together as set in PowerPoint.
+- **Morph:** pictures, shapes and text that are on both slides move, grow and turn to their new place; the rest fades.
+- Lantern prepares what the next GO moves. If it is not ready yet, the step fades: GO never waits.
+- A video on a slide keeps showing while a build comes on the same slide (it was gone for the moment of the fade).
+
 ## 1.6.0
 
 - **Output test** (Settings › Audio): a voice says "Front Left" on the left and "Front Right" on the right, each followed
