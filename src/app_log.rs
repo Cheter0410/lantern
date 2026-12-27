@@ -143,7 +143,7 @@ impl App {
         });
         Seen {
             slide: self.player.current,
-            step: self.player.step,
+            step: self.click_now(),
             blackout: self.player.blackout,
             pause: self.graphics.pause.on,
             title: self
@@ -228,11 +228,11 @@ impl App {
                 Some(Why::Reset) | None => by.to_string(),
             };
             let text = match now.slide {
-                Some(i) if self.steps_of(i) > 0 => format!(
+                Some(i) if self.clicks_of(i) > 0 => format!(
                     "{} · build {}/{}{how}",
                     self.slide_name(i),
                     now.step,
-                    self.steps_of(i)
+                    self.clicks_of(i)
                 ),
                 Some(i) => format!("{}{how}", self.slide_name(i)),
                 None => format!("Reset – nothing on the output{by}"),

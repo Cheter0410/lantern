@@ -88,7 +88,7 @@ impl App {
 
     /// What the next GO needs, and the one after it.
     pub(super) fn motions_ahead(&self) -> (Ahead, Ahead) {
-        let next = self.next_cue();
+        let next = self.coming_cue();
         let later = next.and_then(|(s, k)| {
             if k < self.steps_of(s) {
                 Some((s, k + 1))

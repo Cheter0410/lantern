@@ -9,6 +9,7 @@
 //! (`layers.rs`); what only appears or fades needs none. The copy also has the
 //! pages for Morph.
 
+use crate::acts::{styled, Act, Paint};
 use crate::layers::{plan_builds, plan_morph, BuildPlan, MorphPlan, Pages, Slide};
 use crate::motion::{Dir, Mask, ObjFx, Outline};
 use std::collections::HashMap;
@@ -39,8 +40,13 @@ pub struct Effect {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Click {
     pub effects: Vec<Effect>,
+    /// What shapes do that stay: motion paths, emphasis.
+    pub acts: Vec<(Target, Act)>,
+    pub paints: Vec<(Target, Paint)>,
     /// Seconds of the fade (0: at once).
     pub fade: f32,
+    /// It runs by itself when the slide is there.
+    pub auto: bool,
 }
 
 impl Click {
@@ -48,21 +54,24 @@ impl Click {
     pub fn len(&self) -> f32 {
         self.effects
             .iter()
-            .fold(0.05, |m, e| m.max(e.start + e.len))
+            .map(|e| e.start + e.len)
+            .chain(self.acts.iter().map(|(_, a)| a.end()))
+            .chain(self.paints.iter().map(|(_, p)| p.start + p.len))
+            .fold(0.05, f32::max)
     }
 
     /// More than a plain fade of the whole picture.
     pub fn moves(&self) -> bool {
         let still = |e: &Effect| matches!(e.fx, ObjFx::Appear | ObjFx::Fade);
-        self.effects.iter().any(|e| !still(e) || e.start > 0.02)
+        !self.acts.is_empty() || self.effects.iter().any(|e| !still(e) || e.start > 0.02)
     }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Builds {
-    /// Effects that run by themselves when the slide comes.
+    /// Effects that are over when the slide comes: things that only appear.
     pub auto: Vec<Effect>,
-    /// One per click.
+    /// One per click; the first may be what runs by itself (`Click::auto`).
     pub clicks: Vec<Click>,
 }
 
@@ -74,7 +83,7 @@ pub(crate) fn named<'a, 'i>(
 }
 
 /// Longest wait and longest effect taken from a file, in seconds.
-const MAX_WAIT: f32 = 60.0;
+pub(crate) const MAX_WAIT: f32 = 60.0;
 
 /// PowerPoint's number of an effect and its direction.
 fn effect_of(preset: &str, sub: u32, filter: Option<&str>) -> ObjFx {
@@ -122,7 +131,7 @@ fn effect_of(preset: &str, sub: u32, filter: Option<&str>) -> ObjFx {
 }
 
 /// Milliseconds an animation waits for before it begins.
-fn delay(ctn: roxmltree::Node) -> f32 {
+pub(crate) fn delay(ctn: roxmltree::Node) -> f32 {
     named(ctn, "stCondLst")
         .into_iter()
         .flat_map(|l| l.children())
@@ -154,11 +163,15 @@ pub fn parse(doc: &roxmltree::Document) -> Builds {
             .any(|c| c.attribute("delay") == Some("indefinite"))
             && !conds.iter().any(|c| c.attribute("evt") == Some("onBegin"));
         let mut effects = Vec::new();
+        let (mut acts, mut paints) = (Vec::new(), Vec::new());
         let mut all_appear = true;
         let mut fade: f32 = 0.0;
         for e in ctn.descendants().filter(|n| {
             n.tag_name().name() == "cTn"
-                && matches!(n.attribute("presetClass"), Some("entr" | "exit"))
+                && matches!(
+                    n.attribute("presetClass"),
+                    Some("entr" | "exit" | "emph" | "path")
+                )
         }) {
             let Some(tgt) = e.descendants().find(|n| n.tag_name().name() == "spTgt") else {
                 continue;
@@ -182,6 +195,25 @@ pub fn parse(doc: &roxmltree::Document) -> Builds {
                 .filter(|n| n.tag_name().name() == "cTn")
                 .map(delay)
                 .sum();
+            if matches!(e.attribute("presetClass"), Some("emph" | "path")) {
+                let begins = (start / 1000.0).clamp(0.0, MAX_WAIT);
+                let target = Target {
+                    spid: spid.to_string(),
+                    paras,
+                };
+                let (a, p) = crate::acts::read(e, begins, paras.is_none());
+                for p in &p {
+                    all_appear = false;
+                    fade = fade.max(p.len.clamp(0.2, 1.0));
+                }
+                if !a.is_empty() {
+                    all_appear = false;
+                    fade = fade.max(0.5);
+                }
+                acts.extend(a.into_iter().map(|a| (target.clone(), a)));
+                paints.extend(p.into_iter().map(|p| (target.clone(), p)));
+                continue;
+            }
             // PowerPoint first makes the shape visible, with a `p:set` of 1 ms: that is not the
             // length of the effect.
             let len = e
@@ -219,17 +251,19 @@ pub fn parse(doc: &roxmltree::Document) -> Builds {
                 fade = fade.max(len.clamp(0.2, 1.0));
             }
         }
-        if effects.is_empty() {
-            // Only video calls or emphasis: nothing to show as a step.
+        if effects.is_empty() && acts.is_empty() && paints.is_empty() {
+            // Only video calls: nothing to show as a step.
             continue;
         }
-        if click {
+        let fade = if all_appear { 0.0 } else { fade };
+        if click || b.clicks.is_empty() {
             b.clicks.push(Click {
                 effects,
-                fade: if all_appear { 0.0 } else { fade },
+                acts,
+                paints,
+                fade,
+                auto: !click,
             });
-        } else if b.clicks.is_empty() {
-            b.auto.extend(effects);
         } else if let Some(last) = b.clicks.last_mut() {
             // After the click before (by itself): part of that step.
             let after = last.len();
@@ -237,7 +271,23 @@ pub fn parse(doc: &roxmltree::Document) -> Builds {
                 e.start = (e.start + after).min(MAX_WAIT);
                 e
             }));
+            last.acts.extend(acts.into_iter().map(|(t, mut a)| {
+                a.start = (a.start + after).min(MAX_WAIT);
+                (t, a)
+            }));
+            last.paints.extend(paints.into_iter().map(|(t, mut p)| {
+                p.start = (p.start + after).min(MAX_WAIT);
+                (t, p)
+            }));
+            last.fade = last.fade.max(fade);
         }
+    }
+    // What only appears, at once, is there with the slide.
+    if b.clicks
+        .first()
+        .is_some_and(|c| c.auto && c.fade == 0.0 && !c.moves())
+    {
+        b.auto = b.clicks.remove(0).effects;
     }
     b
 }
@@ -447,6 +497,12 @@ pub(crate) fn apply(xml: &str, mut edits: Vec<(Range<usize>, String)>) -> String
         floor = r.start;
     }
     out
+}
+
+/// The slide after `step` clicks.
+fn page(xml: &str, b: &Builds, step: usize, size: (u64, u64)) -> Result<Vec<u8>, String> {
+    let xml = styled(xml, &b.looks_at(step), size)?;
+    Ok(variant(&xml, &b.hidden_at(step))?.into_bytes())
 }
 
 /// The slide with `hidden` left out or invisible, without its animations.
@@ -685,15 +741,33 @@ pub fn expand(pptx: &Path, to: &Path, motion: bool) -> Result<Copy, String> {
             continue;
         }
         let b = parse(&doc);
+        let own = targets(&text(&files, &crate::pptx::rels_of(part)).unwrap_or_default());
+        let xml = if b.clicks.iter().any(|c| c.acts.iter().any(|a| a.1.stays)) {
+            // What the layout says about the shapes that move.
+            let other = |part: &str, rels: &HashMap<String, String>, what: &str| {
+                let t = rels.values().find(|t| t.contains(what))?;
+                Some(crate::pptx::resolve(part, t))
+            };
+            let layout = other(part, &own, "slideLayouts/");
+            let master = layout.as_ref().and_then(|l| {
+                let rels = targets(&text(&files, &crate::pptx::rels_of(l))?);
+                other(l, &rels, "slideMasters/")
+            });
+            let of = |p: Option<String>| p.and_then(|p| text(&files, &p));
+            let (layout, master) = (of(layout), of(master));
+            crate::acts::placed(&xml, &b, layout.as_deref(), master.as_deref())
+        } else {
+            xml.clone()
+        };
         let mut plan = SlidePlan {
             steps: b.steps(),
             ..SlidePlan::default()
         };
         let now = Seen {
             part: part.clone(),
-            rels: targets(&text(&files, &crate::pptx::rels_of(part)).unwrap_or_default()),
+            rels: own,
             hidden: b.hidden_at(b.steps()),
-            xml: xml.clone(),
+            xml: styled(&xml, &b.looks_at(b.steps()), size)?,
         };
         if motion && pages.0.len() < MAX_EXTRA {
             if let Some(a) = before
@@ -702,11 +776,12 @@ pub fn expand(pptx: &Path, to: &Path, motion: bool) -> Result<Copy, String> {
             {
                 let new = Slide {
                     hidden: b.hidden_at(0),
+                    xml: &xml,
                     ..now.slide()
                 };
                 plan.morph = plan_morph(&a.slide(), &new, size, &mut pages);
             }
-            plan.builds = plan_builds(part, &xml, &b, &mut pages);
+            plan.builds = plan_builds(part, &xml, &b, size, &mut pages);
         }
         plan.builds.resize(b.steps(), None);
         plans.push(plan);
@@ -714,11 +789,7 @@ pub fn expand(pptx: &Path, to: &Path, motion: bool) -> Result<Copy, String> {
         if b.steps() == 0 {
             continue;
         }
-        put(
-            &mut files,
-            part,
-            variant(&xml, &b.hidden_at(0))?.into_bytes(),
-        );
+        put(&mut files, part, page(&xml, &b, 0, size)?);
         let stem = part.trim_end_matches(".xml");
         let rels = text(&files, &crate::pptx::rels_of(part)).unwrap_or_default();
         let rels = without_notes(rels);
@@ -727,11 +798,7 @@ pub fn expand(pptx: &Path, to: &Path, motion: bool) -> Result<Copy, String> {
         for k in 1..=b.steps() {
             n += 1;
             let new_part = format!("{stem}-build{k}.xml");
-            put(
-                &mut files,
-                &new_part,
-                variant(&xml, &b.hidden_at(k))?.into_bytes(),
-            );
+            put(&mut files, &new_part, page(&xml, &b, k, size)?);
             put(
                 &mut files,
                 &crate::pptx::rels_of(&new_part),
@@ -899,7 +966,13 @@ mod tests {
             1,
         );
         let b = parse(&roxmltree::Document::parse(&auto).unwrap());
-        assert_eq!(b.steps(), 3, "the box comes by itself");
+        assert_eq!(b.steps(), 4);
+        assert!(b.clicks[0].auto, "the box comes by itself");
+        assert_eq!(b.hidden_at(0).len(), 3);
+        // What only appears is there with the slide.
+        let at_once = auto.replacen(r#"presetID="10""#, r#"presetID="1""#, 1);
+        let b = parse(&roxmltree::Document::parse(&at_once).unwrap());
+        assert_eq!(b.steps(), 3);
         assert_eq!(b.hidden_at(0).len(), 2);
     }
 

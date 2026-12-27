@@ -3,6 +3,7 @@
 //! The outputs draw them on the graphics card (`app.rs`), NDI draws the same triangles here
 //! ([`draw`]), so both show the same.
 
+use crate::acts::{Act, Pose};
 use crate::deck::Image;
 use serde::{Deserialize, Serialize};
 
@@ -219,9 +220,12 @@ impl Fx {
 }
 
 /// How a shape comes with a click (going away is the same backwards).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum ObjFx {
+    #[default]
     Appear,
+    /// There all the time.
+    Stay,
     Fade,
     /// From outside the slide.
     Fly(Dir),
@@ -238,7 +242,7 @@ pub enum ObjFx {
 }
 
 /// A shape in motion: which picture, and when.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct Mover {
     pub pic: usize,
     pub fx: ObjFx,
@@ -247,6 +251,12 @@ pub struct Mover {
     /// Seconds.
     pub start: f32,
     pub len: f32,
+    /// What it does besides coming or going.
+    pub acts: Vec<Act>,
+    /// Its place is this far from where its picture has it, in parts of the slide.
+    pub shift: [f32; 2],
+    /// The middle it grows and turns around, in the picture's page (none: that of the picture).
+    pub about: Option<[f32; 2]>,
 }
 
 /// Where a picture of a shape is on its way in a Morph.
@@ -751,6 +761,7 @@ fn mover_part(m: &Mover, r: [f32; 4], p: f32, aspect: f32) -> Part {
     let src = Src::Pic(m.pic);
     let p = p.clamp(0.0, 1.0);
     match m.fx {
+        ObjFx::Stay => Part::whole(src, r, 1.0),
         ObjFx::Appear => Part::whole(src, r, if p > 0.0 { 1.0 } else { 0.0 }),
         ObjFx::Fade => Part::whole(src, r, p),
         ObjFx::Fly(d) => {
@@ -789,6 +800,34 @@ fn mover_part(m: &Mover, r: [f32; 4], p: f32, aspect: f32) -> Part {
     }
 }
 
+/// The shape moved, sized and turned as its acts have it at `now`; false: not to see.
+fn posed(m: &Mover, part: &mut Part, r: [f32; 4], now: f32, area: [f32; 4], aspect: f32) -> bool {
+    if m.acts.is_empty() && m.shift == [0.0; 2] {
+        return true;
+    }
+    let mut pose = Pose::default();
+    let mut seen = true;
+    for a in &m.acts {
+        seen &= a.apply(&mut pose, now);
+    }
+    let (w, h) = (area[2] - area[0], area[3] - area[1]);
+    let [cx, cy] = match m.about {
+        Some(a) => [area[0] + a[0] * w, area[1] + a[1] * h],
+        None => [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0],
+    };
+    let (dx, dy) = ((pose.at[0] + m.shift[0]) * w, (pose.at[1] + m.shift[1]) * h);
+    let (sin, cos) = pose.turn.to_radians().sin_cos();
+    for c in &mut part.corners {
+        let x = (c.p[0] - cx) * pose.size[0] * aspect;
+        let y = (c.p[1] - cy) * pose.size[1];
+        c.p = [
+            cx + dx + (x * cos - y * sin) / aspect,
+            cy + dy + x * sin + y * cos,
+        ];
+    }
+    seen
+}
+
 fn between(a: &Spot, b: &Spot, t: f32) -> Spot {
     // The short way round.
     let turn = (b.turn - a.turn + 540.0).rem_euclid(360.0) - 180.0;
@@ -814,7 +853,11 @@ impl Motion {
                 for m in movers {
                     let p = ((now - m.start) / m.len.max(0.001)).clamp(0.0, 1.0);
                     let p = if m.entr { p } else { 1.0 - p };
-                    out.push(mover_part(m, rect_of(m.pic), p, aspect));
+                    let r = rect_of(m.pic);
+                    let mut part = mover_part(m, r, p, aspect);
+                    if posed(m, &mut part, r, now, self.area, aspect) {
+                        out.push(part);
+                    }
                 }
                 out
             }
@@ -1292,6 +1335,7 @@ mod tests {
                     entr,
                     start: 0.5,
                     len: 0.5,
+                    ..Mover::default()
                 }],
             },
             pics: vec![sprite()],
@@ -1336,6 +1380,7 @@ mod tests {
                 entr: true,
                 start: 0.0,
                 len: 1.0,
+                ..Mover::default()
             };
             let m = Motion {
                 kind: Kind::Build {

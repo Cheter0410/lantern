@@ -148,6 +148,8 @@ pub struct App {
     graphics: graphicsui::GraphicsUi,
     /// Slides that go on by themselves.
     auto: auto::AutoRun,
+    /// Since when animations that run by themselves wait for their pictures.
+    auto_since: Option<Instant>,
     /// The display whose picture is being fitted.
     adjusting: Option<usize>,
     /// What is typed into the search, and to put the cursor there.
@@ -261,6 +263,7 @@ impl App {
             sort: sort::Sort::default(),
             graphics: graphicsui::GraphicsUi::default(),
             auto: auto::AutoRun::default(),
+            auto_since: None,
             adjusting: None,
             find: String::new(),
             find_focus: false,
@@ -597,7 +600,7 @@ impl App {
 
     fn back(&mut self) {
         if let Some(c) = self.player.current {
-            if self.player.step > 0 {
+            if self.click_now() > 0 {
                 // A build back.
                 self.build_step(self.player.step - 1, logui::Why::Back);
             } else if let Some(b) = self.before(c) {
@@ -652,6 +655,7 @@ impl App {
         let mut want: Vec<usize> = Vec::new();
         want.extend(self.live_page());
         want.extend(self.prev_page());
+        want.extend(self.cue_page(self.coming_cue()));
         want.extend(self.cue_page(self.next_cue()));
         want.extend(moving.pages.iter().copied());
         // The shapes come after these.
@@ -673,6 +677,9 @@ impl App {
         let round = round.and_then(|c| self.auto_next(c));
         want.extend(round.map(|n| self.page_at(n, 0)));
         want.extend(self.selected.map(|s| self.full_page(s)));
+        // What runs by itself on the next slide ends with this page.
+        let auto = self.next_index().filter(|n| self.auto_steps(*n) > 0);
+        want.extend(auto.map(|n| self.page_at(n, 1)));
         want.extend(later.pages.iter().copied());
         // In this order: the slide jumped to first.
         let mut jobs: Vec<(usize, Kind)> = want.iter().map(|p| (*p, Kind::Full)).collect();
@@ -1645,11 +1652,11 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("On air").color(CURRENT_TEXT));
                     let what = match self.player.current {
-                        Some(c) if self.steps_of(c) > 0 => format!(
+                        Some(c) if self.clicks_of(c) > 0 => format!(
                             "Slide {} of {total} · build {}/{}",
                             c + 1,
-                            self.player.step,
-                            self.steps_of(c)
+                            self.click_now(),
+                            self.clicks_of(c)
                         ),
                         Some(c) => format!("Slide {} of {total}", c + 1),
                         None => "Black".into(),
@@ -3454,6 +3461,7 @@ impl eframe::App for App {
         self.update_osc(ctx);
         self.update_web(ctx);
         self.follow_timecode();
+        self.update_auto_builds(ctx);
         self.update_auto(ctx);
         self.update_video(ctx);
         self.update_test_picture(ctx);

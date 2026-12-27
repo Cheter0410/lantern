@@ -498,12 +498,17 @@ impl Sender {
     }
 }
 
+/// Pictures one over the other.
+type Pile = Arc<Vec<crate::graphics::Over>>;
+
 /// Sends ready-made pictures (the stage display, the preview) as an NDI source: always the newest one, as often
 /// as `fps` says. Without receivers nothing goes over the network.
 pub struct FrameSender {
     thread: Option<Closing>,
     failed: Arc<AtomicBool>,
     frame: Arc<Mutex<Option<Arc<Vec<u8>>>>>,
+    /// Pictures to lay over nothing instead (see-through).
+    over: Arc<Mutex<Pile>>,
     stop: Arc<AtomicBool>,
     receivers: Arc<AtomicI32>,
     pub name: String,
@@ -527,6 +532,8 @@ impl FrameSender {
     ) -> Result<FrameSender, String> {
         let api = api()?;
         let frame: Arc<Mutex<Option<Arc<Vec<u8>>>>> = Arc::default();
+        let over: Arc<Mutex<Pile>> = Arc::default();
+        let over2 = over.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let receivers = Arc::new(AtomicI32::new(-1));
         let (frame2, stop2, receivers2) = (frame.clone(), stop.clone(), receivers.clone());
@@ -561,6 +568,9 @@ impl FrameSender {
                 } else {
                     FOURCC_RGBX
                 };
+                // Put together here, not in the thread that draws the outputs.
+                let mut pile: Pile = Arc::default();
+                let mut composed = black.clone();
                 let mut counted = Instant::now() - Duration::from_secs(10);
                 while !stop2.load(Ordering::Relaxed) {
                     if let Some(f) = api
@@ -571,12 +581,24 @@ impl FrameSender {
                         // SAFETY: `snd` is alive; timeout 0 does not wait.
                         receivers2.store(unsafe { f(snd, 0) }, Ordering::Relaxed);
                     }
+                    if see_through {
+                        let now = over2.lock().map(|o| o.clone()).unwrap_or_default();
+                        if !Arc::ptr_eq(&now, &pile) {
+                            let mut px = vec![0u8; (w * h * 4) as usize];
+                            for o in now.iter() {
+                                crate::graphics::lay_over(&mut px, w, h, o, 1.0);
+                            }
+                            crate::graphics::straight(&mut px);
+                            composed = Arc::new(px);
+                            pile = now;
+                        }
+                    }
                     let pic = frame2
                         .lock()
                         .ok()
                         .and_then(|f| f.clone())
                         .filter(|p| p.len() == (w * h * 4) as usize)
-                        .unwrap_or_else(|| black.clone());
+                        .unwrap_or_else(|| composed.clone());
                     let f = VideoFrame {
                         xres: w as i32,
                         yres: h as i32,
@@ -603,6 +625,7 @@ impl FrameSender {
             thread: Some(thread),
             failed,
             frame,
+            over,
             stop,
             receivers,
             name: name.to_string(),
@@ -624,6 +647,13 @@ impl FrameSender {
     /// Receivers watching, when the runtime says.
     pub fn receivers(&self) -> Option<u32> {
         u32::try_from(self.receivers.load(Ordering::Relaxed)).ok()
+    }
+
+    /// What to send from now on, laid over nothing.
+    pub fn set_over(&self, o: Vec<crate::graphics::Over>) {
+        if let Ok(mut now) = self.over.lock() {
+            *now = Arc::new(o);
+        }
     }
 
     /// The next picture to send (RGBA, `size`).

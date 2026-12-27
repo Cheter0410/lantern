@@ -115,8 +115,10 @@ a level meter. With NDI on, the sound goes along with the picture too.
 
 **What moves:** PowerPoint's effects in space (cube, page curl, vortex …) are played as the nearest flat one or as a
 fade. Morph moves whole pictures, shapes and text boxes; it does not reshape letters or outlines, and a shape that
-changes its look becomes the new one on the way. Not played: emphasis effects, motion paths and what starts by itself
-before the first click (the slide shows it finished). Lantern prepares the next moves ahead; with GO pressed faster than
+changes its look becomes the new one on the way. Motion paths and emphasis (grow, spin, pulse, teeter, blink, new
+colours) play too, and animations that begin by themselves start once the slide is on the outputs. Not played: other
+emphasis (bold, underline, transparency), endless repeats (they run once), and a single paragraph that would stay in
+another place. Lantern prepares the next moves ahead; with GO pressed faster than
 that a step fades, it never waits.
 
 

@@ -976,6 +976,19 @@ fn web_remote_demo() {
     h.state_mut()
         .stage_command(crate::osc::StageCmd::Message("5 minutes left".into()));
     h.state_mut().stage.timer.start();
+    {
+        use crate::show::{Auto, TitleCfg};
+        let a = h.state_mut();
+        a.show.graphics.pause = dir.join("pause.png");
+        a.show.slides[0].auto = Auto::After(600.0);
+        a.show.graphics.titles = ["Änne Groß", "Bo Example"]
+            .map(|n| TitleCfg {
+                name: n.into(),
+                role: "Speaker".into(),
+            })
+            .to_vec();
+        a.show_title(Some(a.show.graphics.titles[0].clone()));
+    }
     println!("WEB REMOTE http://127.0.0.1:{port}");
     let end = Instant::now()
         + Duration::from_secs(

@@ -34,6 +34,8 @@ pub struct SlideInfo {
 pub struct Build {
     /// Seconds (0: at once).
     pub fade: f32,
+    /// It runs by itself when the slide is there.
+    pub auto: bool,
     /// How its shapes move (none: the picture fades).
     pub plan: Option<BuildPlan>,
 }
@@ -144,7 +146,7 @@ pub(crate) fn rels_of(part: &str) -> String {
 }
 
 /// Resolve a relationship target relative to the part it belongs to.
-fn resolve(part: &str, target: &str) -> String {
+pub fn resolve(part: &str, target: &str) -> String {
     if let Some(t) = target.strip_prefix('/') {
         return t.to_string();
     }
@@ -598,6 +600,7 @@ pub fn read(path: &Path) -> Result<Info, String> {
                     .iter()
                     .map(|c| Build {
                         fade: c.fade,
+                        auto: c.auto,
                         plan: None,
                     })
                     .collect()

@@ -399,12 +399,7 @@ impl App {
         if shown {
             return;
         }
-        let mut px = vec![0u8; (size.0 * size.1 * 4) as usize];
-        for o in &g.own {
-            graphics::lay_over(&mut px, size.0, size.1, o, 1.0);
-        }
-        graphics::straight(&mut px);
-        s.set(Arc::new(px));
+        s.set_over(g.own.clone());
         g.sent = Some(g.own.clone());
     }
 

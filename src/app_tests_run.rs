@@ -391,3 +391,89 @@ fn a_fitted_picture_is_painted() {
         let _ = img.save(PathBuf::from(d).join("67-fitted.png"));
     }
 }
+
+/// Motion paths, emphasis, and what runs by itself when the slide comes: each begins as the
+/// picture before and ends as the page after.
+#[test]
+fn shapes_move_and_change_on_the_slide() {
+    if crate::office::find().is_none() {
+        eprintln!("skipped: needs LibreOffice");
+        return;
+    }
+    let dir = temp_dir("acts");
+    let file = dir.join("acts.pptx");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/acts.pptx"),
+        &file,
+    )
+    .expect("copy pptx");
+    let mut h = harness_for(file);
+    h.state_mut().settings.live = false;
+    run_until(&mut h, "the slides", |a| {
+        a.slides.len() == 3 && a.loading.is_none() && a.deck.is_some()
+    });
+    let a = h.state();
+    assert_eq!((a.steps_of(1), a.clicks_of(1)), (5, 4));
+    assert!(a.slides[1].builds.iter().all(|b| b.plan.is_some()));
+    // Drawn ahead while the slide before is on: it begins at once.
+    h.state_mut().go();
+    run_until(&mut h, "the pictures for the next slide", |a| {
+        let (_, later) = a.motions_ahead();
+        [a.page_at(1, 0), a.page_at(1, 1)]
+            .iter()
+            .chain(&later.pages)
+            .all(|p| a.fulls.contains_key(p))
+            && later.shapes.iter().all(|p| a.shapes.contains_key(p))
+            && a.live_page() == a.on_air.page_now()
+    });
+    h.state_mut().go();
+    let start = Instant::now();
+    while h.state().on_air.motion.is_none() || h.state().player.step == 0 {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "begins by itself"
+        );
+        h.step();
+    }
+    let names = ["self", "path", "grow", "color", "back"];
+    for (n, name) in names.iter().enumerate() {
+        if n > 0 {
+            run_until(&mut h, "the pictures for the next GO", |a| {
+                let (next, _) = a.motions_ahead();
+                a.cue_page(a.next_cue())
+                    .is_some_and(|p| a.fulls.contains_key(&p))
+                    && next.pages.iter().all(|p| a.fulls.contains_key(p))
+                    && next.shapes.iter().all(|p| a.shapes.contains_key(p))
+                    && a.live_page() == a.on_air.page_now()
+            });
+            h.state_mut().go();
+            h.run_steps(1);
+        }
+        assert_eq!(h.state().click_now(), n);
+        assert!(h.state().on_air.motion.is_some(), "{name}: a motion");
+        let before = h.state().on_air.prev.clone().expect("the page before");
+        let after = h.state().on_air.cur.clone().expect("the page after");
+        let first = hold(&mut h, 0.0);
+        for at in [0.3, 0.6] {
+            let img = hold(&mut h, at);
+            save(&shots(), &img, &format!("70-{n}-{name}-{at}"));
+        }
+        let last = hold(&mut h, 0.9999);
+        save(&shots(), &last, &format!("70-{n}-{name}-end"));
+        save(&shots(), &after.image, &format!("70-{n}-{name}-page"));
+        let (a, b) = (apart(&first, &before.image), apart(&last, &after.image));
+        assert!(a < 1.0 && b < 1.0, "{name}: {a} {b}");
+        h.state_mut().on_air.since = None;
+    }
+    // GO− steps back through the clicks, not into what ran by itself.
+    for want in [3, 2, 1, 0] {
+        h.state_mut().back();
+        h.run_steps(1);
+        assert_eq!(h.state().click_now(), want);
+    }
+    h.state_mut().back();
+    h.run_steps(1);
+    assert_eq!(h.state().player.current, Some(0));
+    drop(h);
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -58,6 +58,10 @@ pub fn lay_over(out: &mut [u8], w: u32, h: u32, o: &Over, bright: f32) {
             if a == 0 {
                 continue;
             }
+            if a == 255 && kc == 256 {
+                q.copy_from_slice(p);
+                continue;
+            }
             let rest = 255 - a;
             for c in 0..3 {
                 let v = ((u32::from(p[c]) * kc) >> 8) + (u32::from(q[c]) * rest + 127) / 255;

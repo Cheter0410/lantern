@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.10.0
+
+- **More animations from PowerPoint:** motion paths, and emphasis: grow and shrink, spin, pulse, teeter, blink, and a new
+  colour for the fill, line or text. Shapes keep their place in the pile while they move, and stay as the animation left
+  them on the steps after it.
+- **Animations that begin by themselves** play when the slide is on the outputs; the slide showed them finished. They
+  need no GO, and GO in between goes past them.
+- A click in PowerPoint that only has a motion path or emphasis is now a step of its own, as in PowerPoint: such a
+  slide needs more GOs than in earlier versions.
+
 ## 1.9.0
 
 - **Pause picture:** a button (key H, OSC, web remote) shows a picture of your choice instead of the slides, and the show

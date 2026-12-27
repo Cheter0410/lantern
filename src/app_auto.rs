@@ -94,8 +94,8 @@ impl App {
             return;
         }
         // Build steps share the time.
-        let steps = self.steps_of(c);
-        let step = self.player.step;
+        let steps = self.clicks_of(c);
+        let step = self.click_now();
         let due = secs * (step + 1) as f32 / (steps + 1) as f32;
         let left = due - self.auto.spent;
         if left > 0.0 {
@@ -103,7 +103,7 @@ impl App {
             return;
         }
         if step < steps {
-            self.build_step(step + 1, logui::Why::Timed);
+            self.build_step(step + 1 + self.auto_steps(c), logui::Why::Timed);
         } else if let Some(n) = self.auto_next(c) {
             self.goto_by(Some(n), logui::Why::Timed);
         }

@@ -10,6 +10,60 @@ impl App {
         self.slides.get(slide).map_or(0, |s| s.builds.len())
     }
 
+    /// Steps at the beginning that run by themselves (0 or 1).
+    pub(super) fn auto_steps(&self, slide: usize) -> usize {
+        let first = self.slides.get(slide).and_then(|s| s.builds.first());
+        usize::from(first.is_some_and(|b| b.auto))
+    }
+
+    /// Steps of a slide that come with GO.
+    pub(super) fn clicks_of(&self, slide: usize) -> usize {
+        self.steps_of(slide) - self.auto_steps(slide)
+    }
+
+    /// The step the show is at, counted in GOs.
+    pub(super) fn click_now(&self) -> usize {
+        let auto = self.player.current.map_or(0, |c| self.auto_steps(c));
+        self.player.step.saturating_sub(auto)
+    }
+
+    /// The slide is there and what runs by itself has not begun.
+    fn auto_waits(&self) -> Option<usize> {
+        let c = self.player.current?;
+        (self.player.step < self.auto_steps(c)).then_some(c)
+    }
+
+    /// What comes next: by itself, or with GO.
+    pub(super) fn coming_cue(&self) -> Option<(usize, usize)> {
+        match self.auto_waits() {
+            Some(c) => Some((c, 1)),
+            None => self.next_cue(),
+        }
+    }
+
+    /// Every frame: the animations that begin by themselves, once the slide is on the outputs.
+    pub(super) fn update_auto_builds(&mut self, ctx: &egui::Context) {
+        let Some(c) = self.auto_waits() else {
+            return;
+        };
+        ctx.request_repaint();
+        if self.live_page() != self.on_air.page_now() || self.on_air.moving() {
+            self.auto_since = None;
+            return;
+        }
+        let since = *self.auto_since.get_or_insert_with(Instant::now);
+        let ready = self.fulls.contains_key(&self.page_at(c, 1)) && {
+            let (next, _) = self.motions_ahead();
+            next.pages.iter().all(|p| self.fulls.contains_key(p))
+                && next.shapes.iter().all(|p| self.shapes.contains_key(p))
+        };
+        // Not for ever: then it fades.
+        if ready || since.elapsed() > Duration::from_secs(2) {
+            self.auto_since = None;
+            self.build_step(1, logui::Why::Timed);
+        }
+    }
+
     /// The page (in the PDF) of a slide at a step.
     pub(super) fn page_at(&self, slide: usize, step: usize) -> usize {
         self.first_page.get(slide).copied().unwrap_or(slide) + step.min(self.steps_of(slide))
@@ -35,8 +89,10 @@ impl App {
     /// What GO brings: the next build of this slide, else the next slide.
     pub(super) fn next_cue(&self) -> Option<(usize, usize)> {
         if let Some(c) = self.player.current {
-            if self.player.step < self.steps_of(c) {
-                return Some((c, self.player.step + 1));
+            // GO before the animations that run by themselves: past them.
+            let step = self.player.step.max(self.auto_steps(c));
+            if step < self.steps_of(c) {
+                return Some((c, step + 1));
             }
         }
         self.next_index().map(|n| (n, 0))
@@ -51,7 +107,8 @@ impl App {
         if step == 0 {
             format!("Slide {}", slide + 1)
         } else {
-            format!("Build {step}/{}", self.steps_of(slide))
+            let step = step.saturating_sub(self.auto_steps(slide));
+            format!("Build {step}/{}", self.clicks_of(slide))
         }
     }
 

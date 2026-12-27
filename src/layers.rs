@@ -3,10 +3,12 @@
 //! on black and once on white (the difference of the two is how see-through it is, `deck.rs`),
 //! and slides without their shapes. Here: which pages those are, and how their slides are made.
 
+use crate::acts::styled;
+use crate::acts::Change;
 use crate::builds::{
     apply, hide_paragraph, named, prefix_of, qname, rewrite, start_tag_end, Target, FILLS,
 };
-use crate::motion::Mover;
+use crate::motion::{Mover, ObjFx};
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -116,7 +118,7 @@ struct Alone<'a> {
 }
 
 /// The attribute taken out of a start tag.
-fn without_attr(tag: &str, name: &str) -> String {
+pub(crate) fn without_attr(tag: &str, name: &str) -> String {
     let key = format!(" {name}=\"");
     match tag.find(&key) {
         Some(i) => match tag[i + key.len()..].find('"') {
@@ -127,8 +129,12 @@ fn without_attr(tag: &str, name: &str) -> String {
     }
 }
 
-fn alone(xml: &str, s: &Alone, back: &str) -> Result<String, String> {
-    let doc = roxmltree::Document::parse(xml).map_err(|e| e.to_string())?;
+/// Edits that leave only the slide's own shapes, on a plain background.
+fn blank(
+    xml: &str,
+    doc: &roxmltree::Document,
+    back: &str,
+) -> Result<Vec<(Range<usize>, String)>, String> {
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
     if let Some(t) = doc.descendants().find(|n| n.tag_name().name() == "timing") {
         edits.push((t.range(), String::new()));
@@ -154,6 +160,31 @@ fn alone(xml: &str, s: &Alone, back: &str) -> Result<String, String> {
             edits.push((at..at, bg));
         }
     }
+    Ok(edits)
+}
+
+/// Only these shapes of a slide, on a plain background.
+fn only(xml: &str, keep: &[String], back: &str) -> Result<String, String> {
+    let doc = roxmltree::Document::parse(xml).map_err(|e| e.to_string())?;
+    let mut edits = blank(xml, &doc, back)?;
+    let tree = shape_tree(&doc).ok_or("no shapes in it")?;
+    for k in tree.children().filter(is_shape) {
+        if !id_of(k).is_some_and(|i| keep.iter().any(|x| x == i)) {
+            edits.push((k.range(), String::new()));
+        }
+    }
+    Ok(apply(xml, edits))
+}
+
+fn id_of<'a>(n: roxmltree::Node<'a, '_>) -> Option<&'a str> {
+    n.descendants()
+        .find(|d| d.tag_name().name() == "cNvPr")?
+        .attribute("id")
+}
+
+fn alone(xml: &str, s: &Alone, back: &str) -> Result<String, String> {
+    let doc = roxmltree::Document::parse(xml).map_err(|e| e.to_string())?;
+    let mut edits = blank(xml, &doc, back)?;
     let target = shape(&doc, s.spid).ok_or("the shape is not there")?;
     // Everything beside it, up to the slide.
     let mut n = target;
@@ -232,7 +263,7 @@ fn bare(xml: &str) -> Result<String, String> {
     Ok(apply(xml, edits))
 }
 
-fn xfrm<'a, 'i>(shape: roxmltree::Node<'a, 'i>) -> Option<roxmltree::Node<'a, 'i>> {
+pub(crate) fn xfrm<'a, 'i>(shape: roxmltree::Node<'a, 'i>) -> Option<roxmltree::Node<'a, 'i>> {
     match shape.tag_name().name() {
         "graphicFrame" => named(shape, "xfrm"),
         "grpSp" => named(named(shape, "grpSpPr")?, "xfrm"),
@@ -249,6 +280,7 @@ pub fn plan_builds(
     part: &str,
     xml: &str,
     b: &crate::builds::Builds,
+    size: (u64, u64),
     pages: &mut Pages,
 ) -> Vec<Option<BuildPlan>> {
     (0..b.steps())
@@ -258,7 +290,13 @@ pub fn plan_builds(
                 return None;
             }
             let before = pages.0.len();
-            let r = plan_click(part, xml, b, k, pages);
+            // As the clicks before left the shapes.
+            let now = styled(xml, &b.looks_at(k), size).ok()?;
+            let r = if click.acts.is_empty() {
+                plan_click(part, &now, b, k, pages)
+            } else {
+                plan_acts(part, xml, &now, b, k, size, pages)
+            };
             if r.is_none() {
                 pages.0.truncate(before);
             }
@@ -320,6 +358,7 @@ fn plan_click(
             entr: e.entr,
             start: e.start,
             len: e.len,
+            ..Mover::default()
         });
     }
     if movers.is_empty() {
@@ -340,6 +379,220 @@ fn plan_click(
     Some(BuildPlan {
         base,
         movers,
+        len: click.len(),
+    })
+}
+
+/// More pictures than this of what lies over the moving shapes: the last one takes the rest.
+const MAX_OVER: usize = 6;
+
+/// A click with motion paths or emphasis: shapes that are there already move, each in its place
+/// in the pile. `xml` is the slide as in the file, `now` as it is before the click.
+fn plan_acts(
+    part: &str,
+    xml: &str,
+    now: &str,
+    b: &crate::builds::Builds,
+    k: usize,
+    size: (u64, u64),
+    pages: &mut Pages,
+) -> Option<BuildPlan> {
+    let click = b.clicks.get(k)?;
+    let hidden = b.hidden_at(k);
+    let after = b.hidden_at(k + 1);
+    let mut targets: Vec<&Target> = Vec::new();
+    let of_effects = click.effects.iter().map(|e| &e.target);
+    let of_paints = click.paints.iter().map(|(t, _)| t);
+    for t in of_effects
+        .chain(click.acts.iter().map(|(t, _)| t))
+        .chain(of_paints)
+    {
+        if !targets.contains(&t) {
+            targets.push(t);
+        }
+    }
+    // A shape and some of its text at once: no single picture shows that.
+    for (i, t) in targets.iter().enumerate() {
+        let mut others = targets.iter().skip(i + 1).filter(|o| o.spid == t.spid);
+        if others.any(|o| o.paras.is_none() || t.paras.is_none()) {
+            return None;
+        }
+    }
+    let doc = roxmltree::Document::parse(now).ok()?;
+    let top: Vec<roxmltree::Node> = shape_tree(&doc)?.children().filter(is_shape).collect();
+    let level = |t: &Target| {
+        let n = shape(&doc, &t.spid)?;
+        top.iter()
+            .position(|s| *s == n || n.ancestors().any(|a| a == *s))
+    };
+    let colored = if click.paints.is_empty() {
+        None
+    } else {
+        Some(styled(xml, &b.looks(k, k + 1), size).ok()?)
+    };
+    let (w, h) = (size.0.max(1) as f64, size.1.max(1) as f64);
+    let mut movers: Vec<(usize, Mover)> = Vec::new();
+    let mut gone = hidden.clone();
+    for t in targets {
+        let mut effects = click.effects.iter().filter(|e| e.target == *t);
+        let effect = effects.next();
+        if effects.next().is_some() {
+            return None;
+        }
+        // Coming though it is there, or going though it is not: only what else it does.
+        let there = !hidden.contains(t);
+        let effect = effect.filter(|e| there != e.entr);
+        if !there && effect.is_none() {
+            continue;
+        }
+        let Some(z) = level(t) else { continue };
+        if there {
+            gone.push(t.clone());
+        }
+        // Its box, and where the page has it: all of it shows there.
+        let node = shape(&doc, &t.spid)?;
+        let mut off = None;
+        let mut shift = [0.0; 2];
+        let mut about = None;
+        let frame = xfrm(node).and_then(|x| {
+            let v = |c: &str, a: &str| named(x, c)?.attribute(a)?.parse::<f64>().ok();
+            Some([
+                v("off", "x")?,
+                v("off", "y")?,
+                v("ext", "cx")?,
+                v("ext", "cy")?,
+            ])
+        });
+        // One in a group has other measures.
+        if let Some([x, y, cx, cy]) = frame.filter(|_| top.contains(&node)) {
+            let mut at = (x, y);
+            let outside = x < 0.0 || y < 0.0 || x + cx > w || y + cy > h;
+            if outside && cx <= w && cy <= h && t.paras.is_none() {
+                at = (((w - cx) / 2.0).round(), ((h - cy) / 2.0).round());
+                off = Some((at.0 as i64, at.1 as i64));
+                shift = [((x - at.0) / w) as f32, ((y - at.1) / h) as f32];
+            }
+            about = Some([
+                ((at.0 + cx / 2.0) / w) as f32,
+                ((at.1 + cy / 2.0) / h) as f32,
+            ]);
+        }
+        // The ways count from the place in the file.
+        let was = b
+            .looks_at(k)
+            .iter()
+            .find(|(o, _)| o == t)
+            .map_or([0.0; 2], |(_, l)| l.pose.at);
+        let mut acts: Vec<_> = click
+            .acts
+            .iter()
+            .filter(|(o, _)| o == t)
+            .map(|(_, a)| a.clone())
+            .collect();
+        acts.sort_by(|a, b| a.start.total_cmp(&b.start));
+        for a in &mut acts {
+            if let Change::Path(points) = &mut a.change {
+                for p in points {
+                    *p = [p[0] - was[0], p[1] - was[1]];
+                }
+            }
+        }
+        let others: Vec<Target> = if there { &hidden } else { &after }
+            .iter()
+            .filter(|o| o.spid == t.spid)
+            .cloned()
+            .collect();
+        let alone = Alone {
+            spid: &t.spid,
+            paras: t.paras,
+            hidden: &others,
+            upright: false,
+            off,
+        };
+        let one = Mover {
+            pic: pages.add_shape(part, now, &alone).ok()?,
+            fx: effect.map_or(ObjFx::Stay, |e| e.fx),
+            entr: effect.is_none_or(|e| e.entr),
+            start: effect.map_or(0.0, |e| e.start),
+            len: effect.map_or(0.0, |e| e.len),
+            acts,
+            shift,
+            about,
+        };
+        let mut paints = click.paints.iter().filter(|(o, _)| o == t).map(|(_, p)| p);
+        let paint = paints.next().zip(colored.as_ref());
+        let new = match paint {
+            Some((p, xml)) => Some(Mover {
+                pic: pages.add_shape(part, xml, &alone).ok()?,
+                fx: ObjFx::Fade,
+                entr: true,
+                start: p.start,
+                len: p.len,
+                ..one.clone()
+            }),
+            None => None,
+        };
+        movers.push((z, one));
+        movers.extend(new.map(|m| (z, m)));
+    }
+    movers.sort_by_key(|(z, _)| *z);
+    let lowest = movers.first()?.0;
+    // What lies over them, in pictures of its own.
+    let whole = |id: &str| gone.iter().any(|t| t.paras.is_none() && t.spid == id);
+    let film = |n: &roxmltree::Node| {
+        // A video goes on playing on the slide below.
+        n.descendants()
+            .any(|d| matches!(d.tag_name().name(), "videoFile" | "audioFile"))
+    };
+    let mut layers: Vec<(usize, Vec<String>)> = Vec::new();
+    for (z, n) in top.iter().enumerate().skip(lowest) {
+        let Some(id) = id_of(*n).filter(|id| !whole(id) && !film(n)) else {
+            continue;
+        };
+        // A mover between this one and the picture before: a new picture.
+        let apart = |from: usize| movers.iter().any(|(m, _)| *m >= from && *m < z);
+        if z == lowest {
+            // Its own text moves, it stays below.
+            continue;
+        }
+        let room = layers.len() < MAX_OVER;
+        match layers.last_mut() {
+            Some((from, ids)) if !apart(*from) => ids.push(id.to_string()),
+            _ if room => layers.push((z, vec![id.to_string()])),
+            Some((from, ids)) => {
+                *from = z;
+                ids.push(id.to_string());
+            }
+            None => {}
+        }
+    }
+    let seen = crate::builds::variant(now, &gone).ok()?;
+    let mut base = gone;
+    for (z, ids) in &layers {
+        let black = only(&seen, ids, "000000").ok()?;
+        let white = only(&seen, ids, "FFFFFF").ok()?;
+        let pic = pages.add(part, black);
+        pages.add(part, white);
+        movers.push((
+            *z,
+            Mover {
+                pic,
+                fx: ObjFx::Stay,
+                entr: true,
+                ..Mover::default()
+            },
+        ));
+        base.extend(ids.iter().map(|id| Target {
+            spid: id.clone(),
+            paras: None,
+        }));
+    }
+    // The picture of a pile goes below a mover on the same level (its own paragraphs).
+    movers.sort_by_key(|(z, m)| (*z, !(m.fx == ObjFx::Stay && m.acts.is_empty())));
+    let xml = crate::builds::variant(now, &base).ok()?;
+    Some(BuildPlan {
+        base: Some(pages.add(part, xml)),
+        movers: movers.into_iter().map(|(_, m)| m).collect(),
         len: click.len(),
     })
 }

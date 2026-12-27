@@ -157,11 +157,11 @@ impl App {
             pause: self.graphics.pause.on,
             aspect: w as f32 / h.max(1) as f32,
             slide: match self.player.current {
-                Some(c) if self.steps_of(c) > 0 => format!(
+                Some(c) if self.clicks_of(c) > 0 => format!(
                     "{} / {total} · {}/{}",
                     c + 1,
-                    self.player.step,
-                    self.steps_of(c)
+                    self.click_now(),
+                    self.clicks_of(c)
                 ),
                 Some(c) => format!("{} / {total}", c + 1),
                 None => format!("– / {total}"),

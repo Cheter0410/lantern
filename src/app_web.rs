@@ -94,8 +94,8 @@ impl App {
             }),
             "pic_now": id(now_page),
             "pic_next": id(next_page),
-            "build": cur.filter(|c| self.steps_of(*c) > 0)
-                .map(|c| format!("{}/{}", self.player.step, self.steps_of(c))),
+            "build": cur.filter(|c| self.clicks_of(*c) > 0)
+                .map(|c| format!("{}/{}", self.click_now(), self.clicks_of(c))),
             "can_go": cue.is_some() || starts_video,
             "go_what": match cue {
                 _ if starts_video => "Play video".to_string(),
