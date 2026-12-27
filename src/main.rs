@@ -20,6 +20,8 @@ mod osc;
 mod outputtest;
 mod platform;
 mod pptx;
+mod reel;
+mod reorder;
 mod saver;
 mod show;
 mod showfolder;

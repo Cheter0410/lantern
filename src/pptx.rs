@@ -7,12 +7,18 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SlideInfo {
+    /// Which of the show's presentations it is in.
+    pub part: usize,
     /// Number in the original presentation (1-based, hidden slides counted).
     pub number: usize,
     pub title: String,
     pub notes: String,
+    /// All words on the slide (for the search).
+    pub text: String,
+    /// It goes on by itself after this many seconds (PowerPoint's "Advance slide after").
+    pub advance: Option<f32>,
     pub hidden: bool,
     pub transition: Transition,
     /// The first video on the slide.
@@ -60,8 +66,9 @@ pub struct VideoInfo {
 }
 
 /// How a slide appears.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Transition {
+    #[default]
     Cut,
     Fade(f32),
     /// Another effect, and its seconds.
@@ -332,6 +339,28 @@ pub(crate) fn transition(doc: &roxmltree::Document) -> Transition {
     }
 }
 
+/// All text of a slide, a paragraph per line.
+fn words(doc: &roxmltree::Document) -> String {
+    let line = |p: roxmltree::Node| {
+        p.descendants()
+            .filter(|n| n.tag_name().name() == "t")
+            .filter_map(|n| n.text())
+            .collect::<String>()
+    };
+    let all = doc.descendants().filter(|n| n.tag_name().name() == "p");
+    let lines: Vec<String> = all.map(line).filter(|l| !l.trim().is_empty()).collect();
+    lines.join("\n")
+}
+
+/// Seconds after which PowerPoint shows the next slide by itself.
+fn advance(doc: &roxmltree::Document) -> Option<f32> {
+    let t = doc
+        .descendants()
+        .find(|n| n.tag_name().name() == "transition")?;
+    let ms = t.attribute("advTm")?.parse::<f32>().ok()?;
+    ms.is_finite().then_some((ms / 1000.0).clamp(0.0, 86_400.0))
+}
+
 /// The size of the slides in EMU.
 pub(crate) fn slide_size(doc: &roxmltree::Document) -> (u64, u64) {
     doc.descendants()
@@ -552,7 +581,10 @@ pub fn read(path: &Path) -> Result<Info, String> {
             })
             .unwrap_or_default();
         slides.push(SlideInfo {
+            part: 0,
             number: i + 1,
+            text: words(&sd),
+            advance: advance(&sd),
             title: title.lines().next().unwrap_or_default().to_string(),
             notes,
             hidden,

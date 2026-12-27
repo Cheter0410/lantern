@@ -40,6 +40,11 @@ impl OnAir {
         self.page
     }
 
+    /// The page shown has another number now, its picture comes again.
+    pub fn same_as(&mut self, page: Option<usize>) {
+        self.page = page;
+    }
+
     pub fn moving(&self) -> bool {
         self.waiting || self.mix() < 1.0
     }

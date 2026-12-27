@@ -55,29 +55,10 @@ impl App {
         }
     }
 
-    /// The pages of the slides: where each one's first step is.
-    /// `extra`: pages after them, for what moves.
-    pub(super) fn set_pages(&mut self, pages: usize, extra: usize) {
-        let total: usize = self.slides.iter().map(|s| s.builds.len() + 1).sum();
-        if total + extra != pages {
-            // Not the expanded copy (no LibreOffice copy, an older cache):
-            // a page per slide, no builds.
-            for s in &mut self.slides {
-                s.builds.clear();
-                s.morph = None;
-            }
-        }
-        let mut at = 0;
-        self.first_page = self
-            .slides
-            .iter()
-            .map(|s| {
-                let p = at;
-                at += s.builds.len() + 1;
-                p
-            })
-            .collect();
-        self.extra_from = at;
+    /// The first of the pages for what moves on a slide.
+    pub(super) fn extra_of(&self, slide: usize) -> usize {
+        let part = self.part_of(slide);
+        self.extras.get(part).copied().unwrap_or(usize::MAX / 2)
     }
 
     /// Go to a build step of the slide on air.

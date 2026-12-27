@@ -6,6 +6,7 @@ use crate::motion::{Dir, Fx};
 use crate::office::{self, InstallState};
 use crate::osc::{self, Command};
 use crate::pptx::{self, SlideInfo, Transition};
+use crate::reel::Reel;
 use crate::show::{self, Chase, Player, Resolution, Show, TcSource, TransitionCfg, Trigger};
 use crate::ui_buttons::{self, button, icon_only, Icon};
 use crate::ui_kit::{self, mix, Status};
@@ -24,6 +25,7 @@ pub(crate) use crate::theme::*;
 use displays::Disp;
 use motionui::{paint_on_air, Moving, Shape};
 use onair::Full;
+use parts::{Loaded, Loading};
 #[cfg(test)]
 pub(crate) use tests::pdf as test_pdf;
 
@@ -117,14 +119,6 @@ pub fn show_file_for(p: &Path) -> PathBuf {
 }
 
 type Clips = Vec<(usize, Result<media::Clip, String>)>;
-type Loaded = Result<(PathBuf, Option<pptx::Info>, Deck, Clips), String>;
-
-struct Loading {
-    rx: Receiver<Loaded>,
-    status: Arc<Mutex<String>>,
-    started: Instant,
-}
-
 pub struct App {
     settings: Settings,
     show: Show,
@@ -139,21 +133,28 @@ pub struct App {
     /// Something about the show file the operator has to know (stays until dismissed).
     file_warning: Option<String>,
     slides: Vec<SlideInfo>,
-    deck: Option<Deck>,
+    /// The presentations as read, in the order of the show.
+    loaded: Vec<Loaded>,
+    deck: Option<Reel>,
     loading: Option<Loading>,
     load_error: Option<String>,
-    mtime: Option<SystemTime>,
     changed_on_disk: bool,
     last_mtime_check: Instant,
     /// The file's date, asked for on another thread (network drives can take long).
-    mtime_rx: Option<Receiver<Option<SystemTime>>>,
+    mtime_rx: Option<Receiver<parts::Dates>>,
+    sort: sort::Sort,
+    /// What is typed into the search, and to put the cursor there.
+    find: String,
+    find_focus: bool,
+    /// A slide number typed on the keyboard.
+    typed: Option<(String, Instant)>,
     /// Pictures by page of the PDF (a slide has a page per build step).
     thumbs: HashMap<usize, TextureHandle>,
     fulls: HashMap<usize, Full>,
     /// Shapes cut out for the next motions, by page (none: it can't be drawn).
     shapes: HashMap<usize, Option<Shape>>,
-    /// The first page after those of the slides.
-    extra_from: usize,
+    /// For each presentation the first page after those of its slides.
+    extras: Vec<usize>,
     next_pic: u64,
     on_air: onair::OnAir,
     full_size: (u32, u32),
@@ -243,17 +244,21 @@ impl App {
             save_again: None,
             file_warning: None,
             slides: Vec::new(),
+            loaded: Vec::new(),
             deck: None,
             loading: None,
             load_error: None,
-            mtime: None,
             changed_on_disk: false,
             last_mtime_check: Instant::now(),
             mtime_rx: None,
+            sort: sort::Sort::default(),
+            find: String::new(),
+            find_focus: false,
+            typed: None,
             thumbs: HashMap::new(),
             fulls: HashMap::new(),
             shapes: HashMap::new(),
-            extra_from: 0,
+            extras: Vec::new(),
             next_pic: 1,
             on_air: onair::OnAir::default(),
             full_size: (0, 0),
@@ -343,6 +348,7 @@ impl App {
     /// Open a presentation or a show file.
     fn open(&mut self, path: &Path, ctx: &egui::Context) {
         self.save_now();
+        self.sort = sort::Sort::default();
         let is_show = path
             .extension()
             .and_then(|e| e.to_str())
@@ -406,6 +412,12 @@ impl App {
     fn forget_slides(&mut self) {
         self.player = Player::default();
         self.deck = None;
+        self.loaded.clear();
+        self.loading = None;
+        self.changed_on_disk = false;
+        self.mtime_rx = None;
+        self.find.clear();
+        self.typed = None;
         self.slides.clear();
         self.first_page.clear();
         self.clips.clear();
@@ -414,167 +426,6 @@ impl App {
         self.thumbs.clear();
         self.fulls.clear();
         self.shapes.clear();
-    }
-
-    /// (Re)load the presentation of the show in the background.
-    fn load(&mut self, ctx: &egui::Context) {
-        let path = self.show.presentation.clone();
-        self.mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        self.mtime_rx = None;
-        self.changed_on_disk = false;
-        self.load_error = None;
-        let status = Arc::new(Mutex::new("Reading the presentation…".to_string()));
-        let (tx, rx) = channel();
-        let (st, c) = (status.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let read = || -> Loaded {
-                let is_pdf = path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
-                let is_pptx = path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("pptx"));
-                let mut info = if is_pptx {
-                    Some(pptx::read(&path)?)
-                } else {
-                    None
-                };
-                if crate::showfolder::is_picture(&path) {
-                    let bytes =
-                        std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-                    let c2 = c.clone();
-                    let deck = Deck::open_picture(&bytes, move || c2.request_repaint())?;
-                    return Ok((path.clone(), None, deck, Vec::new()));
-                }
-                let say = |s| {
-                    if let Ok(mut g) = st.lock() {
-                        *g = s;
-                    }
-                    c.request_repaint();
-                };
-                let open = |pdf: &Path| {
-                    let bytes =
-                        std::fs::read(pdf).map_err(|e| format!("{}: {e}", pdf.display()))?;
-                    let c2 = c.clone();
-                    Deck::open(bytes, move || c2.request_repaint())
-                };
-                let mut made = None;
-                if let Some(i) = info.as_mut() {
-                    if i.slides.iter().any(builds::needs_copy) {
-                        // Builds and motion: a copy with more slides goes to LibreOffice. If it
-                        // can't do that one: without what moves.
-                        let whole = expanded(&path, i, true, &say, &open);
-                        made = match whole {
-                            Some(Err(_)) if i.extra > 0 => expanded(&path, i, false, &say, &open),
-                            r => r,
-                        };
-                        if made.is_none() {
-                            i.planned(builds::Copy::default());
-                            for s in &mut i.slides {
-                                s.builds.clear();
-                            }
-                        }
-                    }
-                }
-                let deck = match made {
-                    Some(d) => d?,
-                    None if is_pdf => open(&path)?,
-                    None => open(&office::to_pdf(&path, &say)?)?,
-                };
-                let clips = match &info {
-                    Some(i) => video::prepare_clips(&path, i, &|s| {
-                        if let Ok(mut g) = st.lock() {
-                            *g = s;
-                        }
-                        c.request_repaint();
-                    }),
-                    None => Vec::new(),
-                };
-                Ok((path.clone(), info, deck, clips))
-            };
-            let r = deck::guarded(|| Some(read()))
-                .unwrap_or_else(|| Err("The presentation is damaged and can't be read.".into()));
-            let _ = tx.send(r);
-            c.request_repaint();
-        });
-        self.loading = Some(Loading {
-            rx,
-            status,
-            started: Instant::now(),
-        });
-    }
-
-    fn finish_load(&mut self, r: Loaded) {
-        self.loading = None;
-        let (path, info, deck, clips) = match r {
-            Ok(v) => v,
-            Err(e) => {
-                self.load_error = Some(e);
-                return;
-            }
-        };
-        let visible = info.as_ref().map(|i| i.visible()).unwrap_or_default();
-        let extra = info.as_ref().map_or(0, |i| i.extra);
-        let pages_of =
-            |v: &[SlideInfo]| v.iter().map(|s| s.builds.len() + 1).sum::<usize>() + extra;
-        self.slides = if pages_of(&visible) == deck.pages || visible.len() == deck.pages {
-            visible
-        } else {
-            (0..deck.pages)
-                .map(|i| SlideInfo {
-                    number: i + 1,
-                    title: String::new(),
-                    notes: String::new(),
-                    hidden: false,
-                    transition: Transition::Cut,
-                    video: None,
-                    builds: Vec::new(),
-                    morph: None,
-                })
-                .collect()
-        };
-        self.clips = if self.slides.iter().any(|s| s.video.is_some()) {
-            clips.into_iter().collect()
-        } else {
-            HashMap::new()
-        };
-        self.video = None;
-        self.prev_video = None;
-        let from = self.show.match_slides(&self.slides);
-        if self.saved.as_ref().is_some_and(|s| s.slides.is_empty()) {
-            self.saved = Some(self.show.clone());
-        }
-        self.set_pages(deck.pages, extra);
-        let tw = 320u32;
-        let th = (tw as f32 / deck.aspect).round() as u32;
-        // The list shows each slide finished.
-        for s in 0..self.slides.len() {
-            deck.thumb(self.full_page(s), tw, th);
-        }
-        self.thumbs.clear();
-        self.fulls.clear();
-        self.shapes.clear();
-        if let Some(c) = self.player.current {
-            // The slide on the outputs stays the same one when others came or went before it.
-            let now = from
-                .iter()
-                .position(|f| *f == Some(c))
-                .unwrap_or(c)
-                .min(self.slides.len().saturating_sub(1));
-            self.player.current = (!self.slides.is_empty()).then_some(now);
-            self.player.step = self.player.step.min(self.steps_of(now));
-        }
-        self.player.previous = None;
-        self.deck = Some(deck);
-        self.note(format!(
-            "{} loaded – {} slides",
-            path.file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default(),
-            self.slides.len()
-        ));
     }
 
     fn pick_file(&mut self, ctx: &egui::Context) {
@@ -636,6 +487,7 @@ impl App {
 
     /// Write what is not written yet and wait for it (another show, closing).
     pub(crate) fn save_now(&mut self) {
+        self.finish_sort();
         if self.saved.as_ref().is_some_and(|s| *s != self.show) || self.save_again.is_some() {
             self.hand_over();
         }
@@ -712,8 +564,9 @@ impl App {
     fn next_index(&self) -> Option<usize> {
         let n = self.slides.len();
         match self.player.current {
-            None => (n > 0).then_some(0),
-            Some(c) => (c + 1 < n).then_some(c + 1),
+            None if n == 0 => None,
+            None => (0..n).find(|i| !self.skipped(*i)).or(Some(0)),
+            Some(c) => self.after(c),
         }
     }
 
@@ -734,9 +587,9 @@ impl App {
             if self.player.step > 0 {
                 // A build back.
                 self.build_step(self.player.step - 1, logui::Why::Back);
-            } else if c > 0 {
+            } else if let Some(b) = self.before(c) {
                 // The slide before, as it was left: finished.
-                self.goto_step(c - 1, self.steps_of(c - 1), logui::Why::Back);
+                self.goto_step(b, self.steps_of(b), logui::Why::Back);
             }
         }
     }
@@ -789,11 +642,11 @@ impl App {
             // GO− and the one after next.
             if self.player.step > 0 {
                 want.push(self.page_at(c, self.player.step - 1));
-            } else if c > 0 {
-                want.push(self.full_page(c - 1));
+            } else if let Some(b) = self.before(c) {
+                want.push(self.full_page(b));
             }
-            if c + 2 < self.slides.len() {
-                want.push(self.page_at(c + 2, 0));
+            if let Some(n) = self.after(c).and_then(|n| self.after(n)) {
+                want.push(self.page_at(n, 0));
             }
         }
         want.extend(self.selected.map(|s| self.full_page(s)));
@@ -826,8 +679,24 @@ impl App {
 
     fn receive_pictures(&mut self, ctx: &egui::Context) {
         let Some(deck) = &self.deck else { return };
+        let mut done = deck.poll();
+        // A presentation that can't be opened: its slides are black, and nothing waits for them.
+        for p in [self.live_page(), self.cue_page(self.next_cue())] {
+            let empty = |p: &usize| !deck.draws(*p) && !self.fulls.contains_key(p);
+            if let Some(page) = p.filter(empty) {
+                let (w, h) = self.full_size;
+                done.push(deck::Rendered {
+                    page,
+                    kind: Kind::Full,
+                    image: Image::black(w.max(1), h.max(1)),
+                    of: (w, h),
+                    rect: crate::motion::FULL,
+                    failed: false,
+                });
+            }
+        }
         let mut failed = None;
-        for r in deck.poll() {
+        for r in done {
             let size = [r.image.w as usize, r.image.h as usize];
             let ci = match r.kind {
                 Kind::Shape => egui::ColorImage::from_rgba_premultiplied(size, &r.image.rgba),
@@ -883,7 +752,9 @@ impl App {
             }
         }
         if let Some(p) = failed {
-            let slide = self.first_page.iter().rposition(|f| *f <= p).unwrap_or(p);
+            let slide = (0..self.slides.len())
+                .find(|s| (self.page_at(*s, 0)..=self.full_page(*s)).contains(&p))
+                .unwrap_or(p);
             self.note(format!(
                 "Slide {} can't be drawn (damaged page) – it is shown black",
                 slide + 1
@@ -1007,6 +878,9 @@ impl App {
         // One key does one thing: with a button or slider in focus (Tab), the keys that work it
         // are its own.
         let focused = ctx.memory(|m| m.focused().is_some());
+        if self.number_keys(ctx) {
+            return;
+        }
         let taken = move |k: Key| {
             focused
                 && matches!(
@@ -1061,6 +935,9 @@ impl App {
         // K: play / pause the live slide's video or sound.
         if ctx.input(|i| fresh(i, Key::K)) {
             self.video_command(osc::VideoCmd::Toggle);
+        }
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::F)) {
+            self.find_focus = true;
         }
         if (open || reload) && self.live() {
             self.locked();
@@ -1473,12 +1350,30 @@ impl App {
         let mut clicked: Option<usize> = None;
         let mut double: Option<usize> = None;
         let scroll = std::mem::take(&mut self.scroll_to_live);
-        let aspect = self.deck.as_ref().map(|d| d.aspect).unwrap_or(16.0 / 9.0);
+        let several = !self.show.more.is_empty();
+        if let Some(i) = self.search_field(ui) {
+            double = Some(i);
+        }
+        let searching = !self.find.trim().is_empty();
+        let may_move = !searching && !self.live() && self.loading.is_none();
+        let mut rows: Vec<(usize, Rect)> = Vec::new();
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                for (i, s) in self.slides.iter().enumerate() {
+                let mut heading = None;
+                for i in 0..self.slides.len() {
+                    if !self.found(i) {
+                        continue;
+                    }
+                    let part = self.part_of(i);
+                    if several && heading != Some(part) {
+                        heading = Some(part);
+                        self.part_heading(ui, part);
+                    }
+                    let Some(s) = self.slides.get(i) else { break };
+                    let skip = self.skipped(i);
+                    let aspect = self.aspect_of(i);
                     let live = self.player.current == Some(i);
                     let is_next = next == Some(i);
                     let sel = self.selected == Some(i);
@@ -1486,8 +1381,16 @@ impl App {
                     let th = tw / aspect;
                     let (rect, resp) = ui.allocate_exact_size(
                         Vec2::new(ui.available_width(), th + 14.0),
-                        Sense::click(),
+                        if may_move {
+                            Sense::click_and_drag()
+                        } else {
+                            Sense::click()
+                        },
                     );
+                    rows.push((i, rect));
+                    if resp.drag_started() {
+                        self.sort.drag = Some(i);
+                    }
                     let p = ui.painter();
                     let fill = if live {
                         CURRENT_BG
@@ -1547,7 +1450,7 @@ impl App {
                     let tx = thumb.right() + 10.0;
                     let width = (rect.right() - tx - 8.0).max(20.0);
                     let title = if s.title.is_empty() {
-                        format!("Slide {}", s.number)
+                        format!("Slide {}", if several { i + 1 } else { s.number })
                     } else {
                         s.title.clone()
                     };
@@ -1584,6 +1487,15 @@ impl App {
                         Some(("Next", NEXT))
                     } else {
                         None
+                    };
+                    let state = if skip {
+                        Some(if live {
+                            ("On air, skipped", CURRENT_TEXT)
+                        } else {
+                            ("Skipped", WARN)
+                        })
+                    } else {
+                        state
                     };
                     if let Some((word, color)) = state {
                         let r = p.text(
@@ -1640,6 +1552,16 @@ impl App {
                     } else if resp.clicked() {
                         clicked = Some(i);
                     }
+                    if skip {
+                        ui.painter()
+                            .rect_filled(thumb, 2.0, Color32::from_black_alpha(150));
+                    }
+                }
+                self.drag_row(ui, &rows);
+                if searching && rows.is_empty() {
+                    ui.label(RichText::new("No slide found").color(MUTED));
+                } else if !searching {
+                    self.add_button(ui);
                 }
             });
         if let Some(i) = clicked.filter(|_| !self.live()) {
@@ -2033,7 +1955,7 @@ impl App {
         ui.add_space(6.0);
         if let Some(t) = self.thumbs.get(&self.full_page(i)) {
             let w = ui.available_width();
-            let aspect = self.deck.as_ref().map(|d| d.aspect).unwrap_or(16.0 / 9.0);
+            let aspect = self.aspect_of(i);
             ui.add(
                 egui::Image::new(t)
                     .fit_to_exact_size(Vec2::new(w, w / aspect))
@@ -2048,6 +1970,11 @@ impl App {
         {
             self.goto_by(Some(i), logui::Why::Clicked);
         }
+        self.place_buttons(ui, i);
+        // Moved: it is another slide now.
+        let Some(i) = self.selected.filter(|s| *s < self.show.slides.len()) else {
+            return;
+        };
         let cfg = &mut self.show.slides[i];
         section(ui, "Trigger");
         segmented(
@@ -2949,27 +2876,6 @@ fn full_uv() -> Rect {
     Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
 }
 
-/// The deck of the copy with a slide for each build, and with `motion` pages for what moves.
-/// None: no copy can be made.
-fn expanded(
-    path: &Path,
-    info: &mut pptx::Info,
-    motion: bool,
-    say: &dyn Fn(String),
-    open: &dyn Fn(&Path) -> Result<Deck, String>,
-) -> Option<Result<Deck, String>> {
-    let f = office::fingerprint(path).ok()?;
-    let copy = office::cache_dir().join("builds").join(format!("{f}.pptx"));
-    info.planned(builds::expand(path, &copy, motion).ok()?);
-    let deck = office::to_pdf(&copy, say).and_then(|p| open(&p));
-    let visible = info.slides.iter().filter(|s| !s.hidden);
-    let pages = visible.map(|s| s.builds.len() + 1).sum::<usize>() + info.extra;
-    Some(match deck {
-        Ok(d) if motion && d.pages != pages => Err("pages are missing".into()),
-        d => d,
-    })
-}
-
 /// The effect of a transition and which way it runs.
 fn effect_choice(ui: &mut egui::Ui, fx: &mut Fx) {
     let kind = |f: &Fx| std::mem::discriminant(f);
@@ -3482,14 +3388,8 @@ impl eframe::App for App {
             self.office_checked = Instant::now();
             self.office_found = office::find();
         }
-        // Loading finished?
-        match self.loading.as_ref().map(|l| l.rx.try_recv()) {
-            Some(Ok(r)) => self.finish_load(r),
-            Some(Err(TryRecvError::Disconnected)) => {
-                self.finish_load(Err("Reading the presentation broke off.".into()));
-            }
-            _ => {}
-        }
+        self.look_at_loading();
+        self.update_sort(ctx);
         self.look_at_file();
         self.tc.apply(&self.show.timecode.clone());
         self.update_osc(ctx);
@@ -3646,30 +3546,6 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
-
-    /// Whether the presentation changed on the disk (every two seconds).
-    fn look_at_file(&mut self) {
-        if let Some(r) = self.mtime_rx.as_ref().map(|rx| rx.try_recv()) {
-            match r {
-                Ok(m) => {
-                    self.mtime_rx = None;
-                    if self.deck.is_some() && m.is_some() && m != self.mtime {
-                        self.changed_on_disk = true;
-                    }
-                }
-                Err(TryRecvError::Disconnected) => self.mtime_rx = None,
-                Err(TryRecvError::Empty) => {}
-            }
-        } else if self.deck.is_some() && self.last_mtime_check.elapsed() > Duration::from_secs(2) {
-            self.last_mtime_check = Instant::now();
-            let (tx, rx) = channel();
-            let file = self.show.presentation.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(std::fs::metadata(file).and_then(|m| m.modified()).ok());
-            });
-            self.mtime_rx = Some(rx);
-        }
-    }
 }
 
 impl App {
@@ -3746,6 +3622,7 @@ impl App {
                 }
             });
         self.toast(&ctx);
+        self.typed_window(&ctx);
         if self.settings_open {
             self.settings_window(&ctx);
         }
@@ -3764,8 +3641,12 @@ mod logui;
 mod motionui;
 #[path = "app_onair.rs"]
 mod onair;
+#[path = "app_parts.rs"]
+mod parts;
 #[path = "app_preview.rs"]
 mod preview;
+#[path = "app_sort.rs"]
+mod sort;
 #[path = "app_stage.rs"]
 mod stagewin;
 #[path = "app_start.rs"]

@@ -11,6 +11,15 @@ in PowerPoint, Keynote or LibreOffice. Written in Rust (egui), for macOS, Window
   notes, time on the slide, clock and timecode.
 - **Builds:** shapes and bullet points that come with a click in PowerPoint come with GO, step by
   step, before the next slide: they fade, fly, float, wipe, zoom or turn in (and out) as set there.
+- **Several presentations in one show:** *Add presentation* below the slide list puts another file
+  (PowerPoint, PDF, picture …) after the last slide; GO runs from one into the next without a gap.
+  Slides are numbered through the whole show. A file that can't be opened is black and keeps its place.
+- **Order and skipping:** drag a slide in the list, or *Earlier* / *Later* in its settings. The new
+  order also goes into the presentation itself (`.pptx`, `.odp`); the file from before is kept in the
+  folder `Backups` next to it. For other files (PDF, Keynote …) the order is kept in the show.
+  *Skip* lets GO pass a slide by.
+- **Finding slides:** the search above the list looks through titles, texts and notes (Ctrl/Cmd+F);
+  or type a slide number and press Enter.
 - **Per slide:** triggered with **GO** (button, clicker, keyboard, OSC, Show Master) or at a
   **timecode keyframe**; transition as in the file, cut, fade, or another
   effect (push, wipe, cover, uncover, split, zoom, dissolve …) with its own direction and length.
@@ -69,7 +78,7 @@ in PowerPoint, Keynote or LibreOffice. Written in Rust (egui), for macOS, Window
   kept as `talk.damaged.lantern`, and Lantern says so.
 
 Keys: Space, →, ↓, Page Down, Enter, N = GO+ · ←, ↑, Page Up, Backspace, P = GO− · B or . = blackout · K = play / pause the video ·
-Home = first slide · Esc = close the slide settings · Ctrl/⌘+O = open · Ctrl/⌘+R = read the file again ·
+Home = first slide · digits, then Enter = that slide · Ctrl/⌘+F = find · Esc = close the slide settings · Ctrl/⌘+O = open · Ctrl/⌘+R = read the file again ·
 Ctrl/⌘+E = switch between Edit and Live. With a button or slider in focus (Tab), Space, Enter and the arrow
 keys work that one instead; Esc lets go of it.
 

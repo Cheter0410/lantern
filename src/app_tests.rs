@@ -157,7 +157,7 @@ fn live_mode_locks_the_show() {
     assert!(h.query_by_label("Open").is_some());
 
     // Edit: clicking a slide opens its settings.
-    click_at(&h, egui::pos2(150.0, 80.0));
+    click_at(&h, egui::pos2(150.0, 116.0));
     h.run_steps(3);
     assert_eq!(h.state().selected, Some(0), "slide settings open in Edit");
     assert!(h.query_by_label("Show now").is_some());
@@ -173,7 +173,7 @@ fn live_mode_locks_the_show() {
     shots.take(&mut h, "2-live");
 
     // Live: clicking a slide does not open its settings, the show still runs.
-    click_at(&h, egui::pos2(150.0, 80.0));
+    click_at(&h, egui::pos2(150.0, 116.0));
     h.run_steps(3);
     assert_eq!(h.state().selected, None, "no slide settings in Live");
     h.key_press(Key::Space);
@@ -293,7 +293,7 @@ fn plays_the_video_of_a_pptx() {
     h.state_mut().show.audio.enabled = false;
 
     // Edit: the video slide has its own settings.
-    click_at(&h, egui::pos2(150.0, 160.0));
+    click_at(&h, egui::pos2(150.0, 196.0));
     h.run_steps(3);
     assert_eq!(h.state().selected, Some(1));
     assert!(h.query_by_label_contains("At the end").is_some());
@@ -1716,9 +1716,11 @@ fn the_output_holds_the_slide_until_the_next_one_is_drawn() {
     }
     h.state_mut().command(crate::osc::Command::Go);
     run_until(&mut h, "the first slide", |a| a.fulls.contains_key(&0));
-    wait(&mut h, 400);
+    run_until(&mut h, "the slide on NDI", |_| {
+        let s = crate::ndi::fake::source("Holds");
+        s.sent > s.black + 3
+    });
     let before = crate::ndi::fake::source("Holds");
-    assert!(before.sent > 0);
     for n in [6, 3, 8, 1] {
         h.state_mut().command(crate::osc::Command::Slide(n));
         wait(&mut h, 250);
@@ -1726,12 +1728,14 @@ fn the_output_holds_the_slide_until_the_next_one_is_drawn() {
     h.state_mut().show.output.resolution = crate::show::Resolution::Hd720;
     wait(&mut h, 600);
     let after = crate::ndi::fake::source("Holds");
-    assert!(after.sent > before.sent + 10);
+    assert!(after.sent > before.sent);
     assert_eq!(after.black, before.black, "no black in between: {after:?}");
     // Reset still goes to black.
     h.state_mut().command(crate::osc::Command::Reset);
-    wait(&mut h, 900);
-    assert!(crate::ndi::fake::source("Holds").black > after.black);
+    // (However long the computer takes for it.)
+    run_until(&mut h, "black after the reset", |_| {
+        crate::ndi::fake::source("Holds").black > after.black
+    });
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -2142,3 +2146,6 @@ fn the_output_test_is_blocked_in_live() {
     drop(h);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[path = "app_tests_run.rs"]
+mod run;

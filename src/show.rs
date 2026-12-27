@@ -74,6 +74,10 @@ pub struct VideoCfg {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(default)]
 pub struct SlideCfg {
+    /// Which of the show's presentations it belongs to (0: the first).
+    pub part: usize,
+    /// GO and the arrow keys pass it by.
+    pub skip: bool,
     /// Title when it was set up (finds the slide again after edits).
     pub title: String,
     pub trigger: Trigger,
@@ -237,11 +241,32 @@ impl Default for TcSettings {
     }
 }
 
+/// How a presentation is played in the show.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct PartCfg {
+    /// Pages in another order than in the file (for files Lantern can't write; from 0).
+    pub order: Vec<usize>,
+    /// After its last slide, timed slides go round to its first one.
+    pub looped: bool,
+}
+
+/// A presentation after the first one.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct Part {
+    pub file: PathBuf,
+    pub play: PartCfg,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Show {
     /// The presentation (relative to the show file once saved).
     pub presentation: PathBuf,
+    pub play: PartCfg,
+    /// The presentations that follow it, in this order.
+    pub more: Vec<Part>,
     pub slides: Vec<SlideCfg>,
     pub output: Output,
     pub audio: AudioCfg,
@@ -343,6 +368,8 @@ impl Default for Show {
     fn default() -> Self {
         Show {
             presentation: PathBuf::new(),
+            play: PartCfg::default(),
+            more: Vec::new(),
             slides: Vec::new(),
             output: Output::default(),
             audio: AudioCfg::default(),
@@ -360,9 +387,12 @@ impl Show {
         let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
         let mut s: Show =
             serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
-        if s.presentation.is_relative() {
-            if let Some(dir) = file.parent() {
-                s.presentation = dir.join(&s.presentation);
+        if let Some(dir) = file.parent() {
+            let files = std::iter::once(&mut s.presentation);
+            for f in files.chain(s.more.iter_mut().map(|p| &mut p.file)) {
+                if f.is_relative() {
+                    *f = dir.join(&*f);
+                }
             }
         }
         Ok(s)
@@ -376,30 +406,89 @@ impl Show {
     /// What goes into `file` (a presentation next to it is named without its folder).
     pub fn text(&self, file: &Path) -> Result<String, String> {
         let mut s = self.clone();
-        if let (Some(dir), Ok(rel)) = (
-            file.parent(),
-            self.presentation
-                .strip_prefix(file.parent().unwrap_or(Path::new(""))),
-        ) {
-            if !dir.as_os_str().is_empty() {
-                s.presentation = rel.to_path_buf();
+        if let Some(dir) = file.parent().filter(|d| !d.as_os_str().is_empty()) {
+            let files = std::iter::once(&mut s.presentation);
+            for f in files.chain(s.more.iter_mut().map(|p| &mut p.file)) {
+                if let Ok(rel) = f.strip_prefix(dir) {
+                    *f = rel.to_path_buf();
+                }
             }
         }
         serde_json::to_string_pretty(&s).map_err(|e| e.to_string())
     }
 
+    /// The files of all presentations, in the order of the show.
+    pub fn files(&self) -> Vec<PathBuf> {
+        std::iter::once(&self.presentation)
+            .chain(self.more.iter().map(|p| &p.file))
+            .cloned()
+            .collect()
+    }
+
+    pub fn part(&self, i: usize) -> Option<&PartCfg> {
+        match i {
+            0 => Some(&self.play),
+            i => self.more.get(i - 1).map(|p| &p.play),
+        }
+    }
+
+    pub fn part_mut(&mut self, i: usize) -> Option<&mut PartCfg> {
+        match i {
+            0 => Some(&mut self.play),
+            i => self.more.get_mut(i - 1).map(|p| &mut p.play),
+        }
+    }
+
+    /// The presentations in another order (`order`: which one comes at each place; those left
+    /// out are gone, with their slide settings).
+    pub fn rearrange(&mut self, order: &[usize]) {
+        let mut all = vec![Part {
+            file: std::mem::take(&mut self.presentation),
+            play: std::mem::take(&mut self.play),
+        }];
+        all.append(&mut self.more);
+        let slides = std::mem::take(&mut self.slides);
+        let mut new = Vec::new();
+        for (to, from) in order.iter().enumerate() {
+            let Some(p) = all.get(*from) else { continue };
+            new.push(p.clone());
+            self.slides
+                .extend(slides.iter().filter(|s| s.part == *from).map(|s| SlideCfg {
+                    part: to,
+                    ..s.clone()
+                }));
+        }
+        let mut new = new.into_iter();
+        if let Some(first) = new.next() {
+            self.presentation = first.file;
+            self.play = first.play;
+        }
+        self.more = new.collect();
+    }
+
     /// Line the slide settings up with the slides of the (possibly edited)
-    /// presentation. Returns for each slide which one it was before.
+    /// presentations. Returns for each slide which one it was before.
     pub fn match_slides(&mut self, slides: &[SlideInfo]) -> Vec<Option<usize>> {
         let old = std::mem::take(&mut self.slides);
-        let was: Vec<&str> = old.iter().map(|s| s.title.as_str()).collect();
-        let now: Vec<&str> = slides.iter().map(|s| s.title.as_str()).collect();
-        let from = align(&was, &now);
+        let mut from = Vec::with_capacity(slides.len());
+        let parts = slides.iter().map(|s| s.part).max().map_or(0, |m| m + 1);
+        for part in 0..parts {
+            let was: Vec<usize> = (0..old.len()).filter(|i| old[*i].part == part).collect();
+            let titles: Vec<&str> = was.iter().map(|i| old[*i].title.as_str()).collect();
+            let now: Vec<&str> = slides
+                .iter()
+                .filter(|s| s.part == part)
+                .map(|s| s.title.as_str())
+                .collect();
+            let found = align(&titles, &now);
+            from.extend(found.into_iter().map(|j| was.get(j?).copied()));
+        }
         self.slides = slides
             .iter()
             .zip(&from)
             .map(|(s, j)| SlideCfg {
                 title: s.title.clone(),
+                part: s.part,
                 ..j.and_then(|j| old.get(j)).cloned().unwrap_or_default()
             })
             .collect();
@@ -748,14 +837,8 @@ mod tests {
     #[test]
     fn slide_settings_follow_edited_presentations() {
         let info = |t: &str| SlideInfo {
-            number: 1,
             title: t.into(),
-            notes: String::new(),
-            hidden: false,
-            transition: Transition::Cut,
-            video: None,
-            builds: Vec::new(),
-            morph: None,
+            ..SlideInfo::default()
         };
         let mut show = Show::default();
         show.match_slides(&[info("A"), info("B")]);
@@ -789,14 +872,8 @@ mod tests {
 
     fn titled(t: &str) -> SlideInfo {
         SlideInfo {
-            number: 1,
             title: t.into(),
-            notes: String::new(),
-            hidden: false,
-            transition: Transition::Cut,
-            video: None,
-            builds: Vec::new(),
-            morph: None,
+            ..SlideInfo::default()
         }
     }
 

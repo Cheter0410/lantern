@@ -267,7 +267,7 @@ impl App {
     /// Pixel position and size of slide `i`'s video in the output picture.
     pub(super) fn video_place(&self, i: usize) -> media::Place {
         let (w, h) = self.output_size();
-        let aspect = self.deck.as_ref().map_or(16.0 / 9.0, |d| d.aspect);
+        let aspect = self.aspect_of(i);
         let rect = self.video_info(i).map_or([0.0, 0.0, 1.0, 1.0], |v| v.rect);
         let edge = self.show.slides.get(i).map(|c| c.video.past_edge);
         media::place(rect, aspect, w, h, edge.unwrap_or_default())

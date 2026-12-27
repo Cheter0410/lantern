@@ -52,7 +52,8 @@ impl App {
 
     fn ahead(&self, cue: Option<(usize, usize)>) -> Ahead {
         let mut a = Ahead::default();
-        let at = |p: usize| self.extra_from + p;
+        let from = cue.map_or(0, |(s, _)| self.extra_of(s));
+        let at = |p: usize| from + p;
         match cue.and_then(|c| self.plan_for(c)) {
             Some(Plan::Build(b)) => {
                 a.pages.extend(b.base.map(at));
@@ -92,7 +93,7 @@ impl App {
             if k < self.steps_of(s) {
                 Some((s, k + 1))
             } else {
-                (s + 1 < self.slides.len()).then_some((s + 1, 0))
+                self.after(s).map(|n| (n, 0))
             }
         });
         (self.ahead(next), self.ahead(later))
@@ -116,11 +117,12 @@ impl App {
             && self.cue_page(before) == self.on_air.page_now()
             && before.is_some();
         if follows {
-            let (area, len) = (self.slide_area(), p.fade);
+            let (area, len) = (self.slide_area(cue.0), p.fade);
+            let extra = self.extra_of(cue.0);
             match self.plan_for(cue) {
-                Some(Plan::Build(b)) => return self.build_motion(b, area),
+                Some(Plan::Build(b)) => return self.build_motion(b, area, extra),
                 Some(Plan::Morph(m)) => {
-                    if let Some(m) = self.morph_motion(m, area, len) {
+                    if let Some(m) = self.morph_motion(m, area, len, extra) {
                         return Some(m);
                     }
                 }
@@ -140,16 +142,16 @@ impl App {
     }
 
     /// Where the slide is on the output, in parts of it (bars beside it).
-    fn slide_area(&self) -> [f32; 4] {
+    fn slide_area(&self, slide: usize) -> [f32; 4] {
         let (w, h) = self.output_size();
-        let aspect = self.deck.as_ref().map_or(16.0 / 9.0, |d| d.aspect);
+        let aspect = self.aspect_of(slide);
         let (_, ox, oy) = deck::fit(aspect * 1000.0, 1000.0, w, h);
         let (x, y) = (ox as f32 / w as f32, oy as f32 / h as f32);
         [x, y, 1.0 - x, 1.0 - y]
     }
 
-    fn build_motion(&self, b: &BuildPlan, area: [f32; 4]) -> Option<Moving> {
-        let mut c = Collect::new(self);
+    fn build_motion(&self, b: &BuildPlan, area: [f32; 4], extra: usize) -> Option<Moving> {
+        let mut c = Collect::new(self, extra);
         let base = match b.base {
             Some(p) => Some(c.slide(p)?),
             None => None,
@@ -161,8 +163,14 @@ impl App {
         c.moving(Moves::Build { base, movers }, b.len, area)
     }
 
-    fn morph_motion(&self, m: &MorphPlan, area: [f32; 4], len: f32) -> Option<Moving> {
-        let mut c = Collect::new(self);
+    fn morph_motion(
+        &self,
+        m: &MorphPlan,
+        area: [f32; 4],
+        len: f32,
+        extra: usize,
+    ) -> Option<Moving> {
+        let mut c = Collect::new(self, extra);
         let from = c.slide(m.from)?;
         let to = if m.to == m.from { from } else { c.slide(m.to)? };
         let mut ways = Vec::new();
@@ -280,15 +288,18 @@ fn stays(c: &mut Collect, s: &Side, area: [f32; 4], alpha: [f32; 2]) -> Option<W
 /// The pictures of a motion while it is put together.
 struct Collect<'a> {
     app: &'a App,
+    /// Where its pages begin.
+    extra: usize,
     pics: Vec<Pic>,
     tex: Vec<TextureHandle>,
     pixels: u64,
 }
 
 impl<'a> Collect<'a> {
-    fn new(app: &'a App) -> Self {
+    fn new(app: &'a App, extra: usize) -> Self {
         Collect {
             app,
+            extra,
             pics: Vec::new(),
             tex: Vec::new(),
             pixels: 0,
@@ -307,13 +318,13 @@ impl<'a> Collect<'a> {
 
     /// A whole slide.
     fn slide(&mut self, page: usize) -> Option<usize> {
-        let f = self.app.fulls.get(&(self.app.extra_from + page))?;
+        let f = self.app.fulls.get(&(self.extra + page))?;
         Some(self.add(&f.image, &f.tex, FULL))
     }
 
     /// A shape, and the box of its picture.
     fn shape(&mut self, page: usize) -> Option<(usize, [f32; 4])> {
-        let s = self.app.shapes.get(&(self.app.extra_from + page))?;
+        let s = self.app.shapes.get(&(self.extra + page))?;
         let s = s.as_ref()?;
         Some((self.add(&s.image, &s.tex, s.rect), s.rect))
     }

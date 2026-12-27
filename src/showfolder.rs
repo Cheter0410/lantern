@@ -151,6 +151,30 @@ impl Plan {
     }
 }
 
+/// The show folder a show file is in (None: a loose show file next to its presentation).
+pub fn folder_of(show_file: &Path) -> Option<PathBuf> {
+    let dir = show_file.parent()?;
+    (dir.file_name()? == show_file.file_stem()?).then(|| dir.to_path_buf())
+}
+
+/// Copy another presentation into the show folder (under a free name). One that is there
+/// already stays as it is.
+pub fn bring_in(file: &Path, folder: &Path) -> Result<PathBuf, String> {
+    if file.starts_with(folder) {
+        return Ok(file.to_path_buf());
+    }
+    let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = file.extension().unwrap_or_default().to_string_lossy();
+    let mut to = folder.join(file.file_name().unwrap_or_default());
+    let mut n = 2;
+    while to.exists() {
+        to = folder.join(format!("{stem} {n}.{ext}"));
+        n += 1;
+    }
+    copy(file, &to)?;
+    Ok(to)
+}
+
 fn copy(from: &Path, to: &Path) -> Result<(), String> {
     std::fs::copy(from, to)
         .map(|_| ())

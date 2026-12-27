@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.8.0
+
+- Several presentations in one show: *Add presentation* below the slide list. GO runs from one into the next;
+  each has a heading with *Show its first slide*, *Earlier*, *Later* and *Take out of the show*. In a show
+  folder the file is copied into it. A file that can't be opened is black and keeps its place and settings.
+- Slides can be moved: drag them in the list, or *Earlier* / *Later* in the slide settings. The new order is also
+  written into the PowerPoint file (and `.odp`), with its sections; the file from before is kept in the folder
+  `Backups` next to it. While PowerPoint has the file open, Lantern does not touch it and says so. For PDF, Keynote and
+  older PowerPoint files the order is kept in the show.
+- *Skip* in the slide settings: GO passes the slide by.
+- Find a slide: search above the list (titles, texts, notes; Ctrl/Cmd+F), or type its number and press Enter.
+
 ## 1.7.0
 
 - **Transitions from PowerPoint:** push, wipe, cover, uncover, split, zoom, shape, dissolve, blinds, checkerboard,

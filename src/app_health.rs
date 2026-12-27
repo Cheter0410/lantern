@@ -113,9 +113,11 @@ impl App {
                 .chain(videos)
                 .collect(),
             warnings: of(Level::Warn).collect(),
-            files: Some(self.show.presentation.clone())
-                .filter(|p| !p.as_os_str().is_empty())
+            files: self
+                .show
+                .files()
                 .into_iter()
+                .filter(|p| !p.as_os_str().is_empty())
                 .collect(),
         });
     }
