@@ -14,6 +14,8 @@ pub(super) enum Why {
     Timecode,
     Jump,
     First,
+    /// By itself, after its time.
+    Timed,
     Reset,
 }
 
@@ -50,6 +52,8 @@ struct Seen {
     slide: Option<usize>,
     step: usize,
     blackout: bool,
+    pause: bool,
+    title: Option<String>,
     video: Option<(usize, VideoState)>,
     timer_running: bool,
     timer_untouched: bool,
@@ -119,6 +123,14 @@ impl App {
         self.log.log.push(clock(), tc, kind, text);
     }
 
+    /// The slides were moved: the one on air has another number, it did not change.
+    pub(super) fn slides_moved(&mut self) {
+        let now = self.player.current;
+        if let Some(s) = &mut self.log.seen {
+            s.slide = now;
+        }
+    }
+
     fn seen_now(&self) -> Seen {
         let video = self.video.as_ref().map(|v| {
             let state = match &v.playing {
@@ -133,6 +145,10 @@ impl App {
             slide: self.player.current,
             step: self.player.step,
             blackout: self.player.blackout,
+            pause: self.graphics.pause.on,
+            title: self
+                .title_shown()
+                .map(|t| format!("{} {}", t.name, t.role).trim().to_string()),
             video,
             timer_running: self.stage.timer.running(),
             timer_untouched: self.stage.timer.untouched(),
@@ -207,6 +223,7 @@ impl App {
                 Some(Why::Clicked) => format!(" – clicked{by}"),
                 Some(Why::Timecode) => " – on timecode".to_string(),
                 Some(Why::Jump) => format!(" – jump{by}"),
+                Some(Why::Timed) => " – timed".to_string(),
                 Some(Why::First) => format!(" – first slide{by}"),
                 Some(Why::Reset) | None => by.to_string(),
             };
@@ -229,6 +246,17 @@ impl App {
                 format!("Blackout off{by}")
             };
             self.log_entry(Kind::Blackout, text);
+        }
+        if now.pause != was.pause {
+            let on = if now.pause { "on" } else { "off" };
+            self.log_entry(Kind::Blackout, format!("Pause picture {on}{by}"));
+        }
+        if now.title != was.title {
+            let text = match &now.title {
+                Some(t) => format!("Name shown: {t}{by}"),
+                None => format!("Name taken away{by}"),
+            };
+            self.log_entry(Kind::Cue, text);
         }
         if let Some((slide, state)) = now.video {
             let before = was.video.filter(|(s, _)| *s == slide).map(|(_, s)| s);

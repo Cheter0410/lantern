@@ -28,6 +28,24 @@ pub enum Command {
     TestPicture(bool),
     Video(VideoCmd),
     Stage(StageCmd),
+    Graphics(GraphicsCmd),
+    /// Timed slides run or stop.
+    Auto(Option<bool>),
+    /// The first slide of a presentation (from 0).
+    Presentation(usize),
+}
+
+/// What lies over the slides.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GraphicsCmd {
+    /// The pause picture.
+    Pause(Option<bool>),
+    /// One of the names of the show (from 0), or none.
+    Title(Option<usize>),
+    /// A name and what the person does.
+    TitleText(String, String),
+    Logo(Option<bool>),
+    Clock(Option<bool>),
 }
 
 /// The stage display's message and countdown.
@@ -80,6 +98,11 @@ fn number(args: &[OscType]) -> Option<f64> {
     })
 }
 
+/// On, off, or the other way round without a value.
+fn on(args: &[OscType]) -> Option<bool> {
+    number(args).map(|v| v >= 0.5)
+}
+
 /// A button that was let go: controllers send 1 when pressed and 0 then. Only where 0 is a value
 /// (blackout off, a time, a text) is it a command.
 fn let_go(a: &str, args: &[OscType]) -> bool {
@@ -105,6 +128,8 @@ fn let_go(a: &str, args: &[OscType]) -> bool {
             | "/timer/pause"
             | "/timer/stop"
             | "/timer/toggle"
+            | "/presentation"
+            | "/title/off"
     ) || a.starts_with("/slide/");
     button && !matches!(args.first(), Some(OscType::String(_))) && number(args) == Some(0.0)
 }
@@ -125,6 +150,27 @@ pub fn parse(addr: &str, args: &[OscType]) -> Option<Command> {
             (n >= 1.0).then(|| Command::Slide(n as usize - 1))
         }
         "/blackout" => Some(Command::Blackout(number(args).map(|v| v >= 0.5))),
+        "/pausepicture" | "/hold" => Some(Command::Graphics(GraphicsCmd::Pause(on(args)))),
+        "/logo" => Some(Command::Graphics(GraphicsCmd::Logo(on(args)))),
+        "/clock" => Some(Command::Graphics(GraphicsCmd::Clock(on(args)))),
+        "/auto" => Some(Command::Auto(on(args))),
+        "/title" => {
+            let n = number(args)?;
+            let n = (n >= 1.0).then(|| n as usize - 1);
+            Some(Command::Graphics(GraphicsCmd::Title(n)))
+        }
+        "/title/off" => Some(Command::Graphics(GraphicsCmd::Title(None))),
+        "/title/text" => {
+            let one = |n: usize| args.get(n).map(|a| text(std::slice::from_ref(a)));
+            Some(Command::Graphics(GraphicsCmd::TitleText(
+                one(0)?,
+                one(1).unwrap_or_default(),
+            )))
+        }
+        "/presentation" => {
+            let n = number(args)?;
+            (n >= 1.0).then(|| Command::Presentation(n as usize - 1))
+        }
         "/testpicture" => Some(Command::TestPicture(number(args).is_none_or(|v| v >= 0.5))),
         "/video/play" | "/video/resume" => Some(Command::Video(VideoCmd::Play)),
         "/video/pause" => Some(Command::Video(VideoCmd::Pause)),

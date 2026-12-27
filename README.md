@@ -62,6 +62,19 @@ in PowerPoint, Keynote or LibreOffice. Written in Rust (egui), for macOS, Window
   `/video/skip <±s>`; for the stage display `/lantern/stage/message "text"`, `/stage/clear`,
   `/lantern/timer/start`, `/timer/pause`, `/timer/toggle`, `/timer/reset [minutes]`. With 0 as
   the first value the triggers do nothing, so a button may send 0 when it is let go.
+  Over the slides: `/lantern/pausepicture [0|1]`, `/lantern/title <n>` (0 = none), `/title/off`,
+  `/title/text "name" "role"`, `/lantern/logo [0|1]`, `/lantern/clock [0|1]`; `/lantern/auto [0|1]` stops and starts
+  timed slides, `/lantern/presentation <n>` goes to the first slide of a presentation.
+- **Pause picture:** one button (key H, OSC, web remote) shows a picture instead of the slides; the show stays where
+  it is, GO works behind it, a playing video waits and goes on.
+- **Timed slides:** per slide *Goes on* after a time, or after the time set in PowerPoint; *Go round* begins the
+  presentation again after its last slide (sponsors, admission). A button stops them; a blackout or the pause picture
+  does too. GO always goes on by hand, also out of the loop.
+- **Over the slides (Settings › Graphics):** names with what the person does (lower thirds), a logo, and a clock or the
+  stage countdown, on the displays and in NDI. They can also go out alone as an NDI source with transparency, for a
+  video mixer.
+- **Fitted picture (Settings › Picture):** for each display the corners can be pulled into place (keystone), the
+  picture moved, its edges cut off and its brightness lowered. NDI stays as it is.
 - **On another computer:** Lantern announces itself on the network (Bonjour, `_lantern._udp`); in
   Show Master the Lantern cue lists it under *Network*. Settings › Network shows the name and the IP
   address. Timecode comes over the network too (RTP-MIDI), or as LTC by cable.
@@ -77,7 +90,7 @@ in PowerPoint, Keynote or LibreOffice. Written in Rust (egui), for macOS, Window
   Slide settings follow their slides when some were added, removed or moved. A damaged show file is
   kept as `talk.damaged.lantern`, and Lantern says so.
 
-Keys: Space, →, ↓, Page Down, Enter, N = GO+ · ←, ↑, Page Up, Backspace, P = GO− · B or . = blackout · K = play / pause the video ·
+Keys: Space, →, ↓, Page Down, Enter, N = GO+ · ←, ↑, Page Up, Backspace, P = GO− · B or . = blackout · H = pause picture · K = play / pause the video ·
 Home = first slide · digits, then Enter = that slide · Ctrl/⌘+F = find · Esc = close the slide settings · Ctrl/⌘+O = open · Ctrl/⌘+R = read the file again ·
 Ctrl/⌘+E = switch between Edit and Live. With a button or slider in focus (Tab), Space, Enter and the arrow
 keys work that one instead; Esc lets go of it.

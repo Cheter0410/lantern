@@ -102,7 +102,7 @@ impl App {
                 p.closing = s.close();
             }
             let before = p.closing.take();
-            match ndi::FrameSender::start(&name, size.0, size.1, FPS, before) {
+            match ndi::FrameSender::start(&name, size.0, size.1, FPS, false, before) {
                 Ok(s) => {
                     p.sender = Some(s);
                     p.error = None;

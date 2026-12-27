@@ -39,6 +39,8 @@
   button.primary, button.on { background: var(--own); color: var(--mark); --block: #2e281b; }
   button.primary svg, button.on svg { color: var(--own); }
   button.danger.on { --block: #251113; } button.danger.on svg { color: #fff; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chips button { max-width: 100%; }
   symbol { overflow: visible; }
   svg { fill: none; stroke: currentColor; stroke-width: .21; stroke-linecap: round; stroke-linejoin: round; }
   .f { fill: currentColor; stroke-width: .06; }
@@ -136,6 +138,8 @@
   <symbol id="i-Stop" viewBox="-2.17 -2.17 4.34 4.34"><path d="M-0.75 -0.75 0.75 -0.75 0.75 0.75 -0.75 0.75z" class="f"/></symbol>
   <symbol id="i-Check" viewBox="-2.17 -2.17 4.34 4.34"><path d="M-0.85 0.05 -0.25 0.7 0.9 -0.65"/></symbol>
   <symbol id="i-Unlock" viewBox="-2.17 -2.17 4.34 4.34"><path d="M-0.7 -0.1 0.7 -0.1 0.7 0.9 -0.7 0.9 -0.7 -0.1"/><path d="M-0.42 -0.1 -0.42 -0.6 -0.2 -0.92 0.2 -0.92 0.42 -0.6"/></symbol>
+  <symbol id="i-Image" viewBox="-2.17 -2.17 4.34 4.34"><path d="M-0.95 -0.8 0.95 -0.8 0.95 0.8 -0.95 0.8 -0.95 -0.8"/><path d="M-0.9 0.6 -0.3 -0.1 0.15 0.4 0.45 0.1 0.9 0.6"/><circle cx="0.45" cy="-0.35" r="0.16" class="f"/></symbol>
+  <symbol id="i-User" viewBox="-2.17 -2.17 4.34 4.34"><circle cx="0" cy="-0.45" r="0.42"/><path d="M-0.85 0.9 -0.7 0.4 -0.3 0.2 0.3 0.2 0.7 0.4 0.85 0.9"/></symbol>
   <symbol id="i-Warning" viewBox="-2.17 -2.17 4.34 4.34"><path d="M0 -0.9 0.95 0.8 -0.95 0.8 0 -0.9"/><path d="M0 -0.25 0 0.3"/><circle cx="0" cy="0.55" r="0.11" class="f"/></symbol>
 </svg>
 <header>
@@ -163,6 +167,7 @@
 <div class="dock">
   <div class="row">
     <button class="danger" id="blackout" aria-pressed="false"><svg><use href="#i-EyeOff"/></svg><span id="blackoutText">Blackout</span></button>
+    <button class="quiet" id="pausePic" aria-pressed="false" hidden><svg><use href="#i-Image"/></svg><span>Pause picture</span></button>
     <button class="quiet" id="video" hidden><svg><use id="videoIcon" href="#i-Play"/></svg><span id="videoText">Play video</span></button>
   </div>
   <div class="transport">
@@ -176,6 +181,11 @@
 <section class="section notesSection">
   <h2>Notes</h2>
   <div class="notes none" id="notes">No notes on this slide</div>
+</section>
+
+<section class="section" id="graphics" hidden>
+  <h2>Names and timed slides</h2>
+  <div class="chips" id="chips"></div>
 </section>
 
 <section class="section">
@@ -311,6 +321,10 @@ function render(s) {
   $("blackout").classList.toggle("on", !!s.blackout);
   $("blackout").setAttribute("aria-pressed", !!s.blackout);
   $("blackoutText").textContent = s.blackout ? "Blackout is on" : "Blackout";
+  $("pausePic").hidden = !s.pause_set;
+  $("pausePic").classList.toggle("on", !!s.pause);
+  $("pausePic").setAttribute("aria-pressed", !!s.pause);
+  chips(s);
   $("video").hidden = !s.video;
   $("videoText").textContent = s.video_playing ? "Pause video" : "Play video";
   $("videoIcon").setAttribute("href", s.video_playing ? "#i-Pause" : "#i-Play");
@@ -325,6 +339,35 @@ function render(s) {
   const text = s.notes || "No notes on this slide";
   if (n.textContent !== text) { n.textContent = text; n.scrollTop = 0; }
   n.classList.toggle("none", !s.notes);
+}
+
+/* The names and the switch for timed slides. Made again only when they change, so a tap is
+   never lost. */
+let chipsNow = "";
+function chips(s) {
+  const list = (s.titles || []).map((name, i) => ({ icon: "#i-User", text: name || "Name " + (i + 1), on: s.title === i,
+    act: () => post("title", state.title === i ? "0" : String(i + 1)) }));
+  if (s.timed) list.unshift({ icon: s.auto ? "#i-Pause" : "#i-Play", on: s.auto,
+    text: !s.auto ? "Timed slides stopped" : s.auto_left ? "Next in " + s.auto_left : "Timed slides",
+    act: () => post("auto", state.auto ? "0" : "1") });
+  $("graphics").hidden = !list.length;
+  const key = JSON.stringify(list);
+  if (key === chipsNow) return;
+  const same = $("chips").children.length === list.length;
+  chipsNow = key;
+  if (!same) $("chips").replaceChildren(...list.map(() => {
+    const b = document.createElement("button");
+    b.innerHTML = '<svg><use/></svg><span></span>';
+    return b;
+  }));
+  list.forEach((c, i) => {
+    const b = $("chips").children[i];
+    b.className = c.on ? "on" : "quiet";
+    b.setAttribute("aria-pressed", !!c.on);
+    b.querySelector("use").setAttribute("href", c.icon);
+    b.querySelector("span").textContent = c.text;
+    b.onclick = c.act;
+  });
 }
 
 let busy = false, misses = 0;
@@ -343,6 +386,7 @@ async function poll() {
 $("go").onclick = () => post("go");
 $("back").onclick = () => post("back");
 $("blackout").onclick = () => post("blackout", state && state.blackout ? "0" : "1");
+$("pausePic").onclick = () => post("pause-picture", state && state.pause ? "0" : "1");
 $("video").onclick = () => post("video");
 $("timerBtn").onclick = () => post("timer");
 $("timerReset").onclick = () => post("timer-reset");

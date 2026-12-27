@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.9.0
+
+- **Pause picture:** a button (key H, OSC, web remote) shows a picture of your choice instead of the slides, and the show
+  goes on where it was. A playing video waits meanwhile.
+- **Timed slides:** *Goes on* in the slide settings, after a time or as set in PowerPoint; *Go round* makes a loop of a
+  presentation. A button stops the time. Shows from before are not changed: their slides wait for GO.
+- **Over the slides:** names (lower thirds), a logo, and a clock or the stage countdown, in Settings › Graphics; also as an
+  NDI source of their own with transparency.
+- **Picture per display** (Settings › Picture): keystone, position, cut-off edges and brightness.
+- OSC: `/lantern/pausepicture`, `/title`, `/title/text`, `/title/off`, `/logo`, `/clock`, `/auto`, `/presentation`.
+- The log no longer reports a slide change when slides were only moved in the list.
+
 ## 1.8.0
 
 - Several presentations in one show: *Add presentation* below the slide list. GO runs from one into the next;

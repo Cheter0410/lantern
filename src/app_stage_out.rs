@@ -264,7 +264,7 @@ impl App {
                 self.stage_out.closing = s.close();
             }
             let before = self.stage_out.closing.take();
-            match ndi::FrameSender::start(&name, size.0, size.1, fps, before) {
+            match ndi::FrameSender::start(&name, size.0, size.1, fps, false, before) {
                 Ok(s) => {
                     self.stage_out.sender = Some(s);
                     self.stage_out.error = None;

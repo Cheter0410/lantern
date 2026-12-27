@@ -211,3 +211,183 @@ fn a_moved_slide_moves_in_the_powerpoint_file() {
     drop(h);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A picture file of one colour.
+fn picture(dir: &Path, name: &str, w: u32, h: u32, c: [u8; 4]) -> PathBuf {
+    let f = dir.join(name);
+    image::RgbaImage::from_pixel(w, h, image::Rgba(c))
+        .save(&f)
+        .expect("write picture");
+    f
+}
+
+#[test]
+fn the_pause_picture_covers_the_show_and_goes_again() {
+    let (dir, mut h) = two("pausepic");
+    // Without a picture nothing happens.
+    h.key_press(Key::H);
+    h.run_steps(3);
+    assert!(!h.state().graphics.pause.on);
+    let pic = picture(&dir, "we are back soon.png", 640, 360, [20, 90, 160, 255]);
+    h.state_mut().show.graphics.pause = pic;
+    h.key_press(Key::Space);
+    h.run_steps(2);
+    h.state_mut().set_live(true);
+    h.key_press(Key::H);
+    run_until(&mut h, "the pause picture", |a| {
+        a.graphics.pause.level() >= 1.0 && a.graphics.over().len() == 1
+    });
+    shots().take(&mut h, "61-pause-picture");
+    // GO works behind it.
+    h.key_press(Key::Space);
+    h.run_steps(2);
+    assert_eq!(h.state().player.current, Some(1));
+    assert!(h.state().graphics.pause.on);
+    let off = crate::osc::GraphicsCmd::Pause(Some(false));
+    h.state_mut().command(crate::osc::Command::Graphics(off));
+    run_until(&mut h, "the slides again", |a| a.graphics.over().is_empty());
+    assert_eq!(h.state().player.current, Some(1));
+    // In the show file by its name only: the folder can move.
+    h.state_mut().save_now();
+    let file = h.state().show_file.clone().expect("show file");
+    let text = std::fs::read_to_string(&file).expect("read");
+    assert!(
+        text.contains("\"pause\": \"we are back soon.png\""),
+        "{text}"
+    );
+    drop(h);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn timed_slides_go_on_and_round_until_go() {
+    use crate::show::Auto;
+    let (dir, mut h) = two("timed");
+    for i in 0..3 {
+        h.state_mut().show.slides[i].auto = Auto::After(0.5);
+    }
+    h.state_mut().show.slides[1].skip = true;
+    h.state_mut().show.play.looped = true;
+    h.key_press(Key::Space);
+    h.run_steps(2);
+    assert_eq!(h.state().player.current, Some(0));
+    assert!(h.state().auto_left().is_some());
+    shots().take(&mut h, "62-timed");
+    run_until(&mut h, "the third slide", |a| a.player.current == Some(2));
+    run_until(&mut h, "the first again", |a| a.player.current == Some(0));
+    // Stopped, and during a blackout, it stays.
+    h.state_mut().auto.on = false;
+    wait(&mut h, 700);
+    assert_eq!(h.state().player.current, Some(0));
+    h.state_mut().auto.on = true;
+    h.state_mut().player.set_blackout(true);
+    wait(&mut h, 700);
+    assert_eq!(h.state().player.current, Some(0));
+    h.state_mut().player.set_blackout(false);
+    run_until(&mut h, "the third again", |a| a.player.current == Some(2));
+    // GO leaves the loop.
+    h.key_press(Key::Space);
+    h.run_steps(2);
+    assert_eq!(h.state().player.current, Some(3));
+    wait(&mut h, 700);
+    assert_eq!(h.state().player.current, Some(3), "not timed: waits for GO");
+    drop(h);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn names_logo_and_clock_over_the_slides() {
+    use crate::show::TitleCfg;
+    let (dir, mut h) = two("graphics");
+    let logo = picture(&dir, "logo.png", 200, 100, [255, 80, 40, 200]);
+    {
+        let g = &mut h.state_mut().show.graphics;
+        g.titles = vec![
+            TitleCfg {
+                name: "Änne Groß".into(),
+                role: "Project lead".into(),
+            },
+            TitleCfg {
+                name: "Bo Example".into(),
+                role: String::new(),
+            },
+        ];
+        g.logo.file = logo;
+        g.logo.on = true;
+        g.clock.on = true;
+        g.clock.countdown = true;
+    }
+    h.key_press(Key::Space);
+    h.state_mut().set_live(true);
+    let send = |h: &mut Harness<'_, App>, a: &str, v: &str| {
+        let c = crate::web::command_for(a, v).expect("command");
+        h.state_mut().command(c);
+    };
+    send(&mut h, "title", "1");
+    run_until(&mut h, "three pictures", |a| a.graphics.over().len() == 3);
+    run_until(&mut h, "all of them there", |a| !a.graphics.moving());
+    shots().take(&mut h, "63-graphics");
+    // The next name takes the place of the first one.
+    send(&mut h, "title", "2");
+    run_until(&mut h, "one name", |a| {
+        a.graphics.over().len() == 3 && !a.graphics.moving()
+    });
+    assert_eq!(
+        h.state().title_shown().map(|t| t.name.as_str()),
+        Some("Bo Example")
+    );
+    // Gone by itself.
+    h.state_mut().show.graphics.look.secs = 0.2;
+    run_until(&mut h, "no name", |a| a.graphics.over().len() == 2);
+    send(&mut h, "title", "9");
+    h.run_steps(2);
+    assert!(h.state().title_shown().is_none());
+    // Settings, also in a small window.
+    h.state_mut().set_live(false);
+    h.state_mut().settings_open = true;
+    h.state_mut().settings_tab = super::super::SettingsTab::Graphics;
+    h.run_steps(4);
+    shots().take(&mut h, "64-settings-graphics");
+    h.state_mut().show.output.display = Some(0);
+    h.state_mut().settings_tab = super::super::SettingsTab::Picture;
+    h.run_steps(4);
+    shots().take(&mut h, "65-settings-picture");
+    h.state_mut().settings_open = false;
+    h.state_mut().show.output.display = None;
+    h.set_size(egui::vec2(980.0, 640.0));
+    h.run_steps(4);
+    shots().take(&mut h, "66-small");
+    drop(h);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The test picture pulled into shape, as on a display.
+#[test]
+fn a_fitted_picture_is_painted() {
+    let mut b = Harness::builder().with_size([960.0, 540.0]);
+    if std::env::var_os("LANTERN_SHOTS").is_some() {
+        b = b.wgpu();
+    }
+    let a = crate::show::Adjust {
+        corners: [[0.1, 0.05], [0.95, 0.15], [0.9, 0.9], [0.02, 1.0]],
+        crop: [0.0, 0.1, 0.0, 0.0],
+        brightness: 0.8,
+        ..Default::default()
+    };
+    let mut h = b.build_ui(move |ui| {
+        let rect = ui.ctx().content_rect();
+        crate::adjust::painted(ui.ctx(), rect, Some(&a), |p| {
+            p.rect_filled(rect, 0.0, egui::Color32::from_rgb(200, 60, 40));
+            let mid = egui::Rect::from_center_size(rect.center(), rect.size() / 2.0);
+            p.rect_filled(mid, 0.0, egui::Color32::WHITE);
+        });
+    });
+    h.run_steps(2);
+    if let Some(d) = std::env::var_os("LANTERN_SHOTS") {
+        let img = h.render().expect("render");
+        // Outside the corners black, inside the picture.
+        assert_eq!(img.get_pixel(10, 10).0[..3], [0, 0, 0]);
+        assert!(img.get_pixel(480, 270).0[0] > 150);
+        let _ = img.save(PathBuf::from(d).join("67-fitted.png"));
+    }
+}

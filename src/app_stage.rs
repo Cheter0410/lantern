@@ -43,6 +43,7 @@ pub(super) struct StageScene {
     cur_video: Option<video::Overlay>,
     next: Option<TextureHandle>,
     blackout: bool,
+    pause: bool,
     aspect: f32,
     slide: String,
     on_slide: String,
@@ -153,6 +154,7 @@ impl App {
             cur_video: self.overlays().1.cloned(),
             next: pic(self.cue_page(next)),
             blackout: self.player.blackout,
+            pause: self.graphics.pause.on,
             aspect: w as f32 / h.max(1) as f32,
             slide: match self.player.current {
                 Some(c) if self.steps_of(c) > 0 => format!(
@@ -693,6 +695,11 @@ pub(super) fn paint_stage(ui: &egui::Ui, rect: Rect, s: &StageScene) {
             prop(56.0),
             DANGER,
         );
+    } else if s.pause {
+        let g = p.layout_no_wrap("Pause picture is on".into(), prop(30.0), ui_kit::c::INK);
+        let r = Rect::from_center_size(now.center(), g.size() + Vec2::new(28.0, 14.0) * k);
+        p.rect_filled(r, 3.0 * k, AMBER);
+        p.galley(r.center() - g.size() / 2.0, g, ui_kit::c::INK);
     }
     if s.show_next {
         let x = now.right() + gap;

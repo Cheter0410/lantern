@@ -339,7 +339,7 @@ fn plays_the_video_of_a_pptx() {
     shots.take(&mut h, "7-video-playing");
 
     // Transport: pause holds the time, the timeline jumps, K plays on.
-    h.get_by_label_contains("Pause").click();
+    h.get_by_label("Pause").click();
     h.run_steps(3);
     assert!(clip_now(h.state()).expect("playing").is_paused());
     let held = clip_now(h.state()).expect("playing").position();

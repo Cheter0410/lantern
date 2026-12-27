@@ -4,11 +4,13 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod adjust;
 mod app;
 mod audio;
 mod builds;
 mod deck;
 mod devprobe;
+mod graphics;
 mod health;
 mod layers;
 mod media;

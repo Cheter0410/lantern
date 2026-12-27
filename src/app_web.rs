@@ -85,6 +85,7 @@ impl App {
             "next_title": next.and_then(|n| self.slides.get(n)).map(|s| s.title.clone()),
             "next_how": cue.map(|(_, k)| match next_cfg.map(|c| c.trigger).unwrap_or_default() {
                 _ if k > 0 => format!("{} – comes with GO", self.cue_label((next.unwrap_or(0), k))),
+                Trigger::Go if self.auto_left().is_some() => "comes by itself, or with GO".to_string(),
                 Trigger::Go => "comes with GO".to_string(),
                 Trigger::Timecode => format!(
                     "comes at TC {}",
@@ -102,6 +103,16 @@ impl App {
                 None => "End".to_string(),
             },
             "blackout": self.player.blackout,
+            "pause_set": !self.show.graphics.pause.as_os_str().is_empty(),
+            "pause": self.graphics.pause.on,
+            "titles": self.show.graphics.titles.iter()
+                .map(|t| if t.name.trim().is_empty() { t.role.clone() } else { t.name.clone() })
+                .collect::<Vec<_>>(),
+            "title": self.title_shown()
+                .and_then(|t| self.show.graphics.titles.iter().position(|x| x == t)),
+            "timed": (0..self.slides.len()).any(|i| self.auto_secs(i).is_some()),
+            "auto": self.auto.on,
+            "auto_left": self.auto_left().map(|l| crate::stage::fmt_countdown(l.ceil().into())),
             "video": self.video.is_some(),
             "video_playing": self.video_left().is_some_and(|(_, p)| p) && !self.video_paused(),
             "notes": cur.and_then(|c| self.slides.get(c)).map(|s| s.notes.clone())

@@ -8,7 +8,7 @@
 //! optional PIN keeps others in the network out.
 
 use crate::deck::Image;
-use crate::osc::{Command, StageCmd, VideoCmd};
+use crate::osc::{Command, GraphicsCmd, StageCmd, VideoCmd};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
@@ -331,6 +331,17 @@ pub fn command_for(action: &str, body: &str) -> Option<Command> {
             "0" => Some(false),
             _ => None,
         }),
+        "pause-picture" => Command::Graphics(GraphicsCmd::Pause(match body.trim() {
+            "1" => Some(true),
+            "0" => Some(false),
+            _ => None,
+        })),
+        // The number of the name, 0 for none.
+        "title" => {
+            let n: usize = body.trim().parse().ok()?;
+            Command::Graphics(GraphicsCmd::Title(n.checked_sub(1)))
+        }
+        "auto" => Command::Auto(Some(body.trim() == "1")),
         "reset" => Command::Reset,
         "video" => Command::Video(VideoCmd::Toggle),
         "timer" => Command::Stage(StageCmd::TimerToggle),

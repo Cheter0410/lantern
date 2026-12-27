@@ -259,7 +259,13 @@ impl App {
         if ended && m.end == VideoEnd::Next {
             if let Some(v) = self.video.as_mut().filter(|v| !v.end_done) {
                 v.end_done = true;
-                self.go();
+                match self.auto_next(i) {
+                    // A build of this slide, or round to the first one.
+                    Some(n) if self.player.step >= self.steps_of(i) => {
+                        self.goto_by(Some(n), logui::Why::Timed);
+                    }
+                    _ => self.go(),
+                }
             }
         }
     }

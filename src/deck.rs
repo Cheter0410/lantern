@@ -274,8 +274,8 @@ fn draw_pdf(shared: &Shared, pdf: &Pdf, wake: &dyn Fn()) {
 /// The largest picture read, in pixels (a phone's panorama is 60 million).
 const MAX_PIXELS: u64 = 120_000_000;
 
-/// Read a picture, turned the way the camera was held, on black.
-fn read_picture(bytes: &[u8]) -> Result<Image, String> {
+/// Read a picture, turned the way the camera was held.
+pub fn read_rgba(bytes: &[u8]) -> Result<image::RgbaImage, String> {
     use image::ImageDecoder;
     let bad = |e: &dyn std::fmt::Display| format!("This picture can't be read ({e}).");
     let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
@@ -292,7 +292,12 @@ fn read_picture(bytes: &[u8]) -> Result<Image, String> {
     if let Some(o) = turn {
         img.apply_orientation(o);
     }
-    let mut img = img.into_rgba8();
+    Ok(img.into_rgba8())
+}
+
+/// Read a picture, on black.
+fn read_picture(bytes: &[u8]) -> Result<Image, String> {
+    let mut img = read_rgba(bytes)?;
     for px in img.pixels_mut() {
         let [r, g, b, a] = px.0;
         if a < 255 {

@@ -120,6 +120,7 @@ impl App {
         self.player.previous = self.player.previous.and_then(to);
         self.player.current = self.player.current.and_then(to);
         self.selected = self.selected.and_then(to);
+        self.slides_moved();
     }
 
     /// The numbers the slides of a presentation have in its file, in the new order; from now

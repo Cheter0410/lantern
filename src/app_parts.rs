@@ -502,6 +502,7 @@ impl App {
             .player
             .current
             .and_then(|c| place.get(c).copied().flatten());
+        self.slides_moved();
         self.selected = None;
         // The slide list follows at once, from what is in the memory.
         let files = self.show.files();

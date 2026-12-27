@@ -23,6 +23,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 pub(crate) use crate::theme::*;
 use displays::Disp;
+use graphicsui::{paint_black, paint_layers};
 use motionui::{paint_on_air, Moving, Shape};
 use onair::Full;
 use parts::{Loaded, Loading};
@@ -143,6 +144,12 @@ pub struct App {
     /// The file's date, asked for on another thread (network drives can take long).
     mtime_rx: Option<Receiver<parts::Dates>>,
     sort: sort::Sort,
+    /// Over the slides: pause picture, names, logo, clock.
+    graphics: graphicsui::GraphicsUi,
+    /// Slides that go on by themselves.
+    auto: auto::AutoRun,
+    /// The display whose picture is being fitted.
+    adjusting: Option<usize>,
     /// What is typed into the search, and to put the cursor there.
     find: String,
     find_focus: bool,
@@ -252,6 +259,9 @@ impl App {
             last_mtime_check: Instant::now(),
             mtime_rx: None,
             sort: sort::Sort::default(),
+            graphics: graphicsui::GraphicsUi::default(),
+            auto: auto::AutoRun::default(),
+            adjusting: None,
             find: String::new(),
             find_focus: false,
             typed: None,
@@ -349,6 +359,9 @@ impl App {
     fn open(&mut self, path: &Path, ctx: &egui::Context) {
         self.save_now();
         self.sort = sort::Sort::default();
+        self.graphics.pause.set(false);
+        self.show_title(None);
+        self.auto = auto::AutoRun::default();
         let is_show = path
             .extension()
             .and_then(|e| e.to_str())
@@ -611,6 +624,12 @@ impl App {
             Command::TestPicture(on) => self.test.on = on,
             Command::Video(v) => self.video_command(v),
             Command::Stage(c) => self.stage_command(c),
+            Command::Graphics(c) => self.graphics_command(c),
+            Command::Auto(v) => self.auto.on = v.unwrap_or(!self.auto.on),
+            Command::Presentation(n) => match self.start_of(n) {
+                Some(s) => self.goto_by(Some(s), logui::Why::Jump),
+                None => self.note(format!("There is no presentation {}", n.saturating_add(1))),
+            },
             Command::Blackout(v) => {
                 let on = v.unwrap_or(!self.player.blackout);
                 self.player.set_blackout(on);
@@ -649,6 +668,10 @@ impl App {
                 want.push(self.page_at(n, 0));
             }
         }
+        // Round to the first slide.
+        let round = self.player.current.filter(|c| self.auto_secs(*c).is_some());
+        let round = round.and_then(|c| self.auto_next(c));
+        want.extend(round.map(|n| self.page_at(n, 0)));
         want.extend(self.selected.map(|s| self.full_page(s)));
         want.extend(later.pages.iter().copied());
         // In this order: the slide jumped to first.
@@ -840,6 +863,7 @@ impl App {
             black_fade: show::BLACKOUT_FADE,
             previous_video: over(prev_video),
             current_video: over(video),
+            over: self.graphics.over(),
             test: self.test_for_ndi(),
         };
         if let Some(s) = &self.ndi {
@@ -966,6 +990,10 @@ impl App {
         if first {
             self.goto_by(Some(0), logui::Why::First);
         }
+        // H: the pause picture.
+        if ctx.input(|i| fresh(i, Key::H)) {
+            self.set_pause(!self.graphics.pause.on);
+        }
         if open && !self.live() {
             self.pick_file(ctx);
         }
@@ -1002,6 +1030,12 @@ impl App {
         if let Some(t) = &self.test.tex {
             (prev, cur, mix, black, pv, cv) = (None, Some(t.clone()), 1.0, 0.0, None, None);
         }
+        let layers = if self.test.tex.is_some() {
+            Vec::new()
+        } else {
+            self.layers().to_vec()
+        };
+        let of = self.output_size();
         let zoom = ctx.zoom_factor().max(0.1);
         let borderless =
             cfg!(target_os = "macos") || std::env::var_os("LANTERN_BORDERLESS").is_some();
@@ -1029,24 +1063,28 @@ impl App {
             } else {
                 b = b.with_fullscreen(true).with_monitor(d.system.unwrap_or(m));
             }
+            let adjust = self.show.output.adjust_of(m).copied();
             let mut closed = false;
             ctx.show_viewport_immediate(
                 egui::ViewportId::from_hash_of(("lantern-output", m)),
                 b,
                 |ui, _| {
                     let rect = ui.ctx().content_rect();
-                    let painter = ui.ctx().layer_painter(egui::LayerId::background());
-                    paint_on_air(
-                        &painter,
-                        rect,
-                        motion.as_ref(),
-                        prev.as_ref(),
-                        cur.as_ref(),
-                        mix,
-                        black,
-                        pv.as_ref(),
-                        cv.as_ref(),
-                    );
+                    crate::adjust::painted(ui.ctx(), rect, adjust.as_ref(), |painter| {
+                        paint_on_air(
+                            painter,
+                            rect,
+                            motion.as_ref(),
+                            prev.as_ref(),
+                            cur.as_ref(),
+                            mix,
+                            0.0,
+                            pv.as_ref(),
+                            cv.as_ref(),
+                        );
+                        paint_layers(painter, rect, of, &layers);
+                        paint_black(painter, rect, black);
+                    });
                     ui.ctx().set_cursor_icon(egui::CursorIcon::None);
                     if ui.ctx().input(|i| i.viewport().close_requested()) {
                         closed = true;
@@ -1476,7 +1514,11 @@ impl App {
                                 TC,
                             )
                         }
-                        _ => ("GO".to_string(), MUTED),
+                        // By itself: after how long it goes on.
+                        _ => match self.auto_secs(i) {
+                            Some(s) => (format!("GO, on after {}", auto::seconds(s)), MUTED),
+                            None => ("GO".to_string(), MUTED),
+                        },
                     };
                     let mut x = tx;
                     let y = rect.top() + 11.0 + gh;
@@ -1663,10 +1705,14 @@ impl App {
                         self.on_air.prev.as_ref().map(|f| &f.tex),
                         self.on_air.cur.as_ref().map(|f| &f.tex),
                         self.on_air.mix(),
-                        self.player.black_level(),
+                        0.0,
                         pv,
                         cv,
                     ),
+                }
+                if self.test.tex.is_none() {
+                    paint_layers(ui.painter(), r, self.output_size(), self.layers());
+                    paint_black(ui.painter(), r, self.player.black_level());
                 }
                 ui.painter().rect_stroke(
                     r,
@@ -1736,6 +1782,9 @@ impl App {
                     let cfg = self.show.slides.get(n);
                     let t = match cfg.map(|c| c.trigger).unwrap_or_default() {
                         _ if k > 0 => "build on this slide, comes with GO".to_string(),
+                        Trigger::Go if self.auto_left().is_some() => {
+                            "comes by itself, or with GO".to_string()
+                        }
                         Trigger::Go => "comes with GO".to_string(),
                         Trigger::Timecode => {
                             format!("comes at TC {}", cfg.map(|s| s.tc.as_str()).unwrap_or(""))
@@ -1749,6 +1798,8 @@ impl App {
         self.video_transport(ui);
         ui.add_space(14.0);
         self.transport(ui, next);
+        ui.add_space(10.0);
+        self.graphics_row(ui);
         ui.add_space(14.0);
         // Speaker notes of the live slide.
         let stage_on = self.stage_shown();
@@ -2023,6 +2074,8 @@ impl App {
                 }
             }
         }
+        self.auto_choice(ui, i);
+        let cfg = &mut self.show.slides[i];
         section(ui, "Transition");
         let mut kind = match cfg.transition {
             TransitionCfg::FromFile => 0,
@@ -2120,6 +2173,8 @@ impl App {
                         ui.set_width(SETTINGS_TABS);
                         for (t, icon, label) in [
                             (SettingsTab::Output, Icon::Screen, "Output"),
+                            (SettingsTab::Picture, Icon::Image, "Picture"),
+                            (SettingsTab::Graphics, Icon::Text, "Graphics"),
                             (SettingsTab::Audio, Icon::Sound, "Audio"),
                             (SettingsTab::Timecode, Icon::Clock, "Timecode"),
                             (SettingsTab::Stage, Icon::User, "Stage"),
@@ -2156,6 +2211,8 @@ impl App {
             .show(ui, |ui| {
                 ui.add_enabled_ui(!live, |ui| match self.settings_tab {
                     SettingsTab::Output => self.settings_output(ui),
+                    SettingsTab::Picture => self.settings_picture(ui),
+                    SettingsTab::Graphics => self.settings_graphics(ui),
                     SettingsTab::Timecode => self.settings_timecode(ui),
                     SettingsTab::Network => self.settings_network(ui),
                     SettingsTab::Program => self.settings_program(ui),
@@ -2848,6 +2905,8 @@ const SETTINGS_TABS: f32 = 128.0;
 enum SettingsTab {
     #[default]
     Output,
+    Picture,
+    Graphics,
     Audio,
     Timecode,
     Stage,
@@ -3395,6 +3454,7 @@ impl eframe::App for App {
         self.update_osc(ctx);
         self.update_web(ctx);
         self.follow_timecode();
+        self.update_auto(ctx);
         self.update_video(ctx);
         self.update_test_picture(ctx);
         let peak = self.audio.mixer.take_peak();
@@ -3407,6 +3467,7 @@ impl eframe::App for App {
         self.receive_pictures(ctx);
         self.want_pictures();
         self.update_on_air();
+        self.update_graphics(ctx);
         self.update_ndi();
         self.update_preview();
         self.update_stage_ndi(frame);
@@ -3629,10 +3690,16 @@ impl App {
     }
 }
 
+#[path = "app_adjust.rs"]
+mod adjustui;
+#[path = "app_auto.rs"]
+mod auto;
 #[path = "app_builds.rs"]
 mod buildsui;
 #[path = "app_displays.rs"]
 mod displays;
+#[path = "app_graphics.rs"]
+mod graphicsui;
 #[path = "app_health.rs"]
 mod health;
 #[path = "app_log.rs"]

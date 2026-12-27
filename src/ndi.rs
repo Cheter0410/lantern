@@ -56,6 +56,7 @@ struct AudioFrame {
     timestamp: i64,
 }
 
+const FOURCC_RGBA: u32 = u32::from_le_bytes(*b"RGBA");
 const FOURCC_RGBX: u32 = u32::from_le_bytes(*b"RGBX");
 /// NDIlib_send_timecode_synthesize
 const SYNTHESIZE: i64 = i64::MAX;
@@ -193,6 +194,8 @@ pub struct Scene {
     /// Video frames over the slides: picture and pixel position.
     pub previous_video: Option<(Image, (u32, u32))>,
     pub current_video: Option<(Image, (u32, u32))>,
+    /// Over the slides, the last one on top; under the blackout.
+    pub over: Vec<crate::graphics::Over>,
     /// The test picture instead of the slides (and the timecode to show).
     pub test: Option<(crate::testpattern::Info, Option<String>)>,
 }
@@ -376,6 +379,9 @@ impl Sender {
                         (Some(p), Some((f, at))) => Some(crate::media::paste(p, f, *at)),
                         (p, _) => p.clone(),
                     };
+                    let over = s.as_ref().filter(|s| s.test.is_none());
+                    let bright = over.map_or(1.0, |s| 1.0 - s.black());
+                    let over = over.map(|s| s.over.clone()).unwrap_or_default();
                     match s {
                         Some(Scene {
                             test: Some((info, tc)),
@@ -411,6 +417,9 @@ impl Sender {
                             &mut buf,
                         ),
                         None => compose(None, None, 1.0, 1.0, w, h, &mut buf),
+                    }
+                    for o in &over {
+                        crate::graphics::lay_over(&mut buf, w, h, o, bright);
                     }
                     let f = VideoFrame {
                         xres: w as i32,
@@ -513,6 +522,7 @@ impl FrameSender {
         w: u32,
         h: u32,
         fps: u32,
+        see_through: bool,
         before: Option<Closing>,
     ) -> Result<FrameSender, String> {
         let api = api()?;
@@ -540,7 +550,17 @@ impl FrameSender {
                     failed2.store(true, Ordering::Relaxed);
                     return;
                 }
-                let black = Arc::new(compose_black(w, h));
+                // Nothing to show: black, or see-through.
+                let black = Arc::new(if see_through {
+                    vec![0; (w * h * 4) as usize]
+                } else {
+                    compose_black(w, h)
+                });
+                let fourcc = if see_through {
+                    FOURCC_RGBA
+                } else {
+                    FOURCC_RGBX
+                };
                 let mut counted = Instant::now() - Duration::from_secs(10);
                 while !stop2.load(Ordering::Relaxed) {
                     if let Some(f) = api
@@ -560,7 +580,7 @@ impl FrameSender {
                     let f = VideoFrame {
                         xres: w as i32,
                         yres: h as i32,
-                        fourcc: FOURCC_RGBX,
+                        fourcc,
                         rate_n: (fps * 1000) as i32,
                         rate_d: 1000,
                         aspect: w as f32 / h as f32,

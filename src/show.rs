@@ -25,6 +25,18 @@ pub enum TransitionCfg {
     Effect(crate::motion::Fx, f32),
 }
 
+/// When a slide goes on by itself.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
+pub enum Auto {
+    /// Only with GO or timecode.
+    #[default]
+    Off,
+    /// After the time set in PowerPoint.
+    FromFile,
+    /// After this many seconds.
+    After(f32),
+}
+
 /// When a slide's video starts.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum VideoStart {
@@ -78,6 +90,8 @@ pub struct SlideCfg {
     pub part: usize,
     /// GO and the arrow keys pass it by.
     pub skip: bool,
+    /// It goes on by itself.
+    pub auto: Auto,
     /// Title when it was set up (finds the slide again after edits).
     pub title: String,
     pub trigger: Trigger,
@@ -168,9 +182,46 @@ pub struct Output {
     pub fps: u32,
     /// Frame rate: the highest the display supports (NDI alone: 60).
     pub fps_auto: bool,
+    /// Pictures fitted to their displays.
+    pub adjust: Vec<Adjust>,
+}
+
+/// The picture fitted to one display.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(default)]
+pub struct Adjust {
+    pub display: usize,
+    /// Left top, right top, right bottom, left bottom, in parts of the display.
+    pub corners: [[f32; 2]; 4],
+    /// Cut off the picture: left, top, right, bottom (parts of it).
+    pub crop: [f32; 4],
+    pub brightness: f32,
+}
+
+impl Adjust {
+    pub const FULL: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+
+    pub fn changes(&self) -> bool {
+        self.corners != Self::FULL || self.crop != [0.0; 4] || self.brightness < 1.0
+    }
+}
+
+impl Default for Adjust {
+    fn default() -> Self {
+        Adjust {
+            display: 0,
+            corners: Self::FULL,
+            crop: [0.0; 4],
+            brightness: 1.0,
+        }
+    }
 }
 
 impl Output {
+    pub fn adjust_of(&self, display: usize) -> Option<&Adjust> {
+        self.adjust.iter().find(|a| a.display == display)
+    }
+
     /// Every display the picture goes to: the main one first, then the
     /// others (each once).
     pub fn displays(&self) -> Vec<usize> {
@@ -197,6 +248,7 @@ impl Default for Output {
             resolution: Resolution::Auto,
             fps: 60,
             fps_auto: true,
+            adjust: Vec::new(),
         }
     }
 }
@@ -276,6 +328,121 @@ pub struct Show {
     pub stage: StageCfg,
     pub preview: PreviewCfg,
     pub web: WebCfg,
+    pub graphics: GraphicsCfg,
+}
+
+/// Where a logo, a clock or a name goes.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Corner {
+    TopLeft,
+    #[default]
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+/// A name to show over the slides (lower third).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct TitleCfg {
+    pub name: String,
+    pub role: String,
+}
+
+/// How the names look.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct TitleLook {
+    pub color: [u8; 3],
+    pub right: bool,
+    /// 1: as designed for a large screen.
+    pub size: f32,
+    /// Goes by itself after this many seconds (0: stays).
+    pub secs: f32,
+}
+
+impl Default for TitleLook {
+    fn default() -> Self {
+        TitleLook {
+            color: [245, 184, 65],
+            right: false,
+            size: 1.0,
+            secs: 0.0,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct LogoCfg {
+    pub on: bool,
+    pub file: PathBuf,
+    pub corner: Corner,
+    /// Its height, in parts of the picture's.
+    pub size: f32,
+    pub opacity: f32,
+}
+
+impl Default for LogoCfg {
+    fn default() -> Self {
+        LogoCfg {
+            on: false,
+            file: PathBuf::new(),
+            corner: Corner::TopRight,
+            size: 0.1,
+            opacity: 1.0,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct ClockCfg {
+    pub on: bool,
+    /// The stage countdown (else the time of day).
+    pub countdown: bool,
+    pub corner: Corner,
+    pub size: f32,
+}
+
+impl Default for ClockCfg {
+    fn default() -> Self {
+        ClockCfg {
+            on: false,
+            countdown: false,
+            corner: Corner::TopLeft,
+            size: 1.0,
+        }
+    }
+}
+
+/// Pictures over the slides.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct GraphicsCfg {
+    /// The pause picture (empty: none).
+    pub pause: PathBuf,
+    pub titles: Vec<TitleCfg>,
+    pub look: TitleLook,
+    pub logo: LogoCfg,
+    pub clock: ClockCfg,
+    /// Names, logo and clock alone, see-through, as an NDI source.
+    pub ndi: bool,
+    pub ndi_name: String,
+}
+
+impl Default for GraphicsCfg {
+    fn default() -> Self {
+        GraphicsCfg {
+            pause: PathBuf::new(),
+            titles: Vec::new(),
+            look: TitleLook::default(),
+            logo: LogoCfg::default(),
+            clock: ClockCfg::default(),
+            ndi: false,
+            ndi_name: "Lantern Graphics".into(),
+        }
+    }
 }
 
 /// The web remote for a phone or tablet.
@@ -378,6 +545,7 @@ impl Default for Show {
             stage: StageCfg::default(),
             preview: PreviewCfg::default(),
             web: WebCfg::default(),
+            graphics: GraphicsCfg::default(),
         }
     }
 }
@@ -388,9 +556,8 @@ impl Show {
         let mut s: Show =
             serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
         if let Some(dir) = file.parent() {
-            let files = std::iter::once(&mut s.presentation);
-            for f in files.chain(s.more.iter_mut().map(|p| &mut p.file)) {
-                if f.is_relative() {
+            for f in s.paths() {
+                if f.is_relative() && !f.as_os_str().is_empty() {
                     *f = dir.join(&*f);
                 }
             }
@@ -407,14 +574,24 @@ impl Show {
     pub fn text(&self, file: &Path) -> Result<String, String> {
         let mut s = self.clone();
         if let Some(dir) = file.parent().filter(|d| !d.as_os_str().is_empty()) {
-            let files = std::iter::once(&mut s.presentation);
-            for f in files.chain(s.more.iter_mut().map(|p| &mut p.file)) {
+            for f in s.paths() {
                 if let Ok(rel) = f.strip_prefix(dir) {
                     *f = rel.to_path_buf();
                 }
             }
         }
         serde_json::to_string_pretty(&s).map_err(|e| e.to_string())
+    }
+
+    /// Every file the show names (written without the folder when they are next to it).
+    fn paths(&mut self) -> impl Iterator<Item = &mut PathBuf> {
+        [
+            &mut self.presentation,
+            &mut self.graphics.pause,
+            &mut self.graphics.logo.file,
+        ]
+        .into_iter()
+        .chain(self.more.iter_mut().map(|p| &mut p.file))
     }
 
     /// The files of all presentations, in the order of the show.
@@ -665,6 +842,45 @@ impl Chase {
             // First reading or a jump back: where the timecode is now.
             _ => latest_before(now),
         }
+    }
+}
+
+/// Something that is on or off and fades between.
+#[derive(Clone, Copy, Debug)]
+pub struct Fader {
+    pub on: bool,
+    since: Instant,
+    from: f32,
+    secs: f32,
+}
+
+impl Fader {
+    pub fn new(secs: f32) -> Self {
+        Fader {
+            on: false,
+            since: Instant::now(),
+            from: 0.0,
+            secs,
+        }
+    }
+
+    pub fn set(&mut self, on: bool) {
+        if on != self.on {
+            self.from = self.level();
+            self.on = on;
+            self.since = Instant::now();
+        }
+    }
+
+    /// 0 = off, 1 = on.
+    pub fn level(&self) -> f32 {
+        let t = (self.since.elapsed().as_secs_f32() / self.secs.max(0.001)).clamp(0.0, 1.0);
+        let target = if self.on { 1.0 } else { 0.0 };
+        self.from + (target - self.from) * t
+    }
+
+    pub fn moving(&self) -> bool {
+        self.since.elapsed().as_secs_f32() < self.secs
     }
 }
 
