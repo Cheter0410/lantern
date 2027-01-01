@@ -1,9 +1,14 @@
 # Changelog
 
+## 1.12.2
+
+- **Output test:** the computer's own voice says the names (Linux needs espeak-ng for it), a man's where there is one.
+  Recordings of your own come first: WAV files in `speech/own` next to the settings, named like what is said, such as
+  `lantern-output-1-left.wav`.
+
 ## 1.12.1
 
-- **Output test** with a recorded voice: clear, and the same on every computer. Nothing has to be installed for it any
-  more (Linux needed espeak-ng).
+- A try with recorded names in the output test, taken out again in 1.12.2.
 
 ## 1.12.0
 
@@ -14,8 +19,7 @@
 - **Clock in Live:** switching the clock or countdown over the slides on takes two clicks in Live; off is still one.
   OSC works as before.
 - **Output test:** the voice says "Lantern Output 1 Left" and "Lantern Output 2 Right", then comes one subwoofer test on
-  both sides at the same time (together as loud as one side before). The voice is a man's now, slower and clearer,
-  with a pause after each word.
+  both sides at the same time (together as loud as one side before).
 - The **test tone** (pink noise) is gone; the output test takes its place, in the setup wizard too.
 
 ## 1.11.0

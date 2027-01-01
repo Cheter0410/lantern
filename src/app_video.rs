@@ -169,7 +169,9 @@ impl App {
         if self.show_runs() || !self.show.audio.enabled || self.video_sounds() {
             self.output_test.stop();
         }
-        self.output_test.update(&self.audio.mixer);
+        if let Some(problem) = self.output_test.update(&self.audio.mixer) {
+            self.note(problem);
+        }
         self.audio.mixer.set_tap(self.ndi.is_some());
         let fade = self.show.audio.fade.max(0.0);
         self.fading.retain(|p| !p.silent());
@@ -651,7 +653,12 @@ impl App {
             ui.label(RichText::new(t).strong().color(OK));
         }
         match ask {
-            Some(Some(what)) => (self.output_test).start(what, mono, &self.audio.mixer),
+            Some(Some(what)) => {
+                let dir = super::settings_file().and_then(|f| Some(f.parent()?.join("speech")));
+                // Tests never speak.
+                let dir = dir.filter(|_| !cfg!(test));
+                (self.output_test).start(what, mono, dir, &self.audio.mixer);
+            }
             Some(None) => self.output_test.stop(),
             None => {}
         }
