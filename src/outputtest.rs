@@ -1,10 +1,9 @@
 //! The output test, for before a rehearsal or show: a voice says "Lantern Output 1 Left" on the
 //! left and "Lantern Output 2 Right" on the right, then one subwoofer test on both together. The
-//! same sound as in Show Master's Checks tab. Made on a thread of its own: speaking takes a moment the first time.
+//! same sound as in Show Master's Checks tab. Made on a thread of its own, so the window never waits for it.
 
 use crate::audio::{Mixer, Voice};
 use crate::speech;
-use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 
@@ -38,7 +37,6 @@ struct Made {
     audio: Vec<f32>,
     steps: Vec<Step>,
     rate: u32,
-    problem: Option<String>,
 }
 
 struct Running {
@@ -54,15 +52,15 @@ pub struct OutputTest {
 }
 
 impl OutputTest {
-    /// `dir`: where the speech is kept, for every show. `mono`: there is only one output.
-    pub fn start(&mut self, what: What, mono: bool, dir: Option<PathBuf>, mixer: &Mixer) {
+    /// `mono`: there is only one output.
+    pub fn start(&mut self, what: What, mono: bool, mixer: &Mixer) {
         self.stop();
         let rate = mixer.rate();
         let (tx, rx) = mpsc::channel();
         let made = std::thread::Builder::new()
             .name("lantern-output-test".into())
             .spawn(move || {
-                let _ = tx.send(make(what, mono, dir.as_deref(), rate));
+                let _ = tx.send(make(what, mono, rate));
             });
         if made.is_ok() {
             self.job = Some(rx);
@@ -78,15 +76,13 @@ impl OutputTest {
         }
     }
 
-    /// Call often. Gives what to tell the user, if something went wrong.
-    pub fn update(&mut self, mixer: &Mixer) -> Option<String> {
+    /// Call often.
+    pub fn update(&mut self, mixer: &Mixer) {
         if let Some(job) = &self.job {
             match job.try_recv() {
-                Ok(mut made) => {
+                Ok(made) => {
                     self.job = None;
-                    let problem = made.problem.take();
                     self.running = Some(play(made, mixer));
-                    return problem.map(|e| format!("Beeps instead of the spoken names ({e})"));
                 }
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => self.stop(),
@@ -98,7 +94,6 @@ impl OutputTest {
                 _ => self.stop(),
             }
         }
-        None
     }
 
     pub fn what(&self) -> Option<What> {
@@ -109,7 +104,7 @@ impl OutputTest {
     pub fn now(&self) -> Option<&str> {
         self.what?;
         let Some(r) = &self.running else {
-            return Some("Preparing the voice …");
+            return Some("Preparing …");
         };
         let at = r.voice.played();
         let step = r.made.steps.iter().rev().find(|s| s.at <= at);
@@ -125,18 +120,8 @@ fn play(made: Made, mixer: &Mixer) -> Running {
     Running { made, voice }
 }
 
-fn make(what: What, mono: bool, dir: Option<&Path>, rate: u32) -> Made {
-    let mut problem = None;
-    let mut say = |text: &str| -> Option<Arc<[f32]>> {
-        if problem.is_some() {
-            return None; // One failed: the others would as well.
-        }
-        let r = dir
-            .ok_or_else(|| "no folder for the speech".to_string())
-            .and_then(|d| speech::clip(d, text, rate))
-            .and_then(|a| ready_speech(a).ok_or_else(|| "the speech is silent".into()));
-        r.map_err(|e| problem = Some(e)).ok()
-    };
+fn make(what: What, mono: bool, rate: u32) -> Made {
+    let say = |text: &str| ready_speech(speech::clip(text, rate)).unwrap_or_default();
     let names: &[&str] = if mono {
         &["Lantern Output 1 Mono"]
     } else {
@@ -159,7 +144,7 @@ fn make(what: What, mono: bool, dir: Option<&Path>, rate: u32) -> Made {
             at: audio.len() as u64 / 2,
             text: (*name).to_string(),
         });
-        let spoken = say(name).unwrap_or_else(|| beeps(rate, side + 1));
+        let spoken = say(name);
         let on = match (mono, side) {
             // Mono is the middle between left and right: the same on both.
             (true, _) => [1.0, 1.0],
@@ -180,16 +165,11 @@ fn make(what: What, mono: bool, dir: Option<&Path>, rate: u32) -> Made {
         });
         // The same bass from both sides adds up: together as loud as one alone.
         let on = if mono { [1.0; 2] } else { [0.5; 2] };
-        let sub = say(SUB_TEXT).unwrap_or_else(|| beeps(rate, 1));
+        let sub = say(SUB_TEXT);
         add(&mut audio, on, &sub, gap(0.4));
         add(&mut audio, on, &brown_noise(rate, NOISE_SECS), gap(0.5));
     }
-    Made {
-        audio,
-        steps,
-        rate,
-        problem,
-    }
+    Made { audio, steps, rate }
 }
 
 /// Speech from a file, made ready: no silence around it, always the same level.
@@ -205,22 +185,6 @@ fn ready_speech(mut audio: Vec<f32>) -> Option<Arc<[f32]>> {
     audio.drain(..start);
     audio.iter_mut().for_each(|s| *s *= SPEECH_PEAK / peak);
     Some(audio.into())
-}
-
-/// Short beeps, `count` of them: for a computer that cannot speak.
-fn beeps(sample_rate: u32, count: usize) -> Arc<[f32]> {
-    let sr = sample_rate.max(1) as f32;
-    let (on, off) = ((sr * 0.12) as usize, (sr * 0.12) as usize);
-    let edge = sr * 0.005;
-    let mut out = Vec::new();
-    for _ in 0..count {
-        out.extend((0..on).map(|i| {
-            let fade = (i.min(on - i) as f32 / edge).min(1.0);
-            (i as f32 * 1000.0 * std::f32::consts::TAU / sr).sin() * 0.2 * fade
-        }));
-        out.extend(std::iter::repeat_n(0.0, off));
-    }
-    out.into()
 }
 
 /// Brown noise (falling 6 dB per octave) with a high cut at 100 Hz (24 dB per octave) and
@@ -326,9 +290,7 @@ mod tests {
 
     #[test]
     fn each_side_alone_then_the_subwoofer_on_both() {
-        // No voice here: beeps.
-        let m = make(What::All, false, None, 48_000);
-        assert!(m.problem.is_some());
+        let m = make(What::All, false, 48_000);
         let texts: Vec<&str> = m.steps.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(
             texts,
@@ -349,11 +311,11 @@ mod tests {
             }
         }
         assert!(m.audio[(sub + 48_000) * 2..].iter().any(|s| s.abs() > 0.02));
-        let one = make(What::One(1), false, None, 48_000);
+        let one = make(What::One(1), false, 48_000);
         assert_eq!(one.steps.len(), 1);
         assert!(one.audio.chunks_exact(2).all(|f| f[0] == 0.0));
         assert!(one.audio.iter().any(|s| *s != 0.0));
-        let mono = make(What::All, true, None, 48_000);
+        let mono = make(What::All, true, 48_000);
         assert_eq!(mono.steps.len(), 2);
         assert!(mono.audio.chunks_exact(2).all(|f| f[0] == f[1]));
     }

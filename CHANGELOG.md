@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.12.1
+
+- **Output test** with a recorded voice: clear, and the same on every computer. Nothing has to be installed for it any
+  more (Linux needed espeak-ng).
+
 ## 1.12.0
 
 - **Replace a presentation** by a newer version without a new show: *Replace presentation* below the slide list, or
