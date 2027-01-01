@@ -166,7 +166,7 @@ impl App {
         self.audio.apply(&self.show.audio);
         self.audio.watch();
         // Only for before the show: never in Live, never over a video's sound.
-        if self.live() || !self.show.audio.enabled || self.video_sounds() {
+        if self.show_runs() || !self.show.audio.enabled || self.video_sounds() {
             self.output_test.stop();
         }
         if let Some(problem) = self.output_test.update(&self.audio.mixer) {
@@ -597,10 +597,15 @@ impl App {
             .is_some_and(|p| !p.is_paused() && !p.ended())
     }
 
+    /// Live, and not in the setup wizard of a new show.
+    fn show_runs(&self) -> bool {
+        self.live() && !matches!(self.screen, super::start::Screen::Wizard(_))
+    }
+
     /// Each output says its name: before a rehearsal or show, never in Live.
     fn output_test_ui(&mut self, ui: &mut egui::Ui) {
         use crate::outputtest::What;
-        let why = if self.live() {
+        let why = if self.show_runs() {
             Some("Not in Live mode")
         } else if !self.show.audio.enabled {
             Some("The sound is off")
@@ -628,7 +633,8 @@ impl App {
                     Icon::Sound,
                     "Test outputs",
                     What::All,
-                    "Each output says its name, then a subwoofer test: 5 s of noise below 100 Hz",
+                    "Each output says its name, then one subwoofer test on both together: 5 s of \
+                     noise below 100 Hz",
                 );
                 if !mono {
                     let hint = "Says its name over and over, to find the speaker";
@@ -793,13 +799,6 @@ impl App {
             status(ui, &text, color);
         });
         ui.horizontal(|ui| {
-            if ui
-                .add(button(Icon::Sound, "Test tone"))
-                .on_hover_text("Two seconds of pink noise on the chosen channels")
-                .clicked()
-            {
-                self.audio.test_tone();
-            }
             if ui
                 .add(button(Icon::Refresh, "Open again").quiet())
                 .on_hover_text("After plugging a device in")

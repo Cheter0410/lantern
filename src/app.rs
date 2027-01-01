@@ -138,6 +138,8 @@ pub struct App {
     loaded: Vec<Loaded>,
     deck: Option<Reel>,
     loading: Option<Loading>,
+    /// Another file for one of the presentations, until it is read.
+    replacing: Option<parts::Replacing>,
     load_error: Option<String>,
     changed_on_disk: bool,
     last_mtime_check: Instant,
@@ -256,6 +258,7 @@ impl App {
             loaded: Vec::new(),
             deck: None,
             loading: None,
+            replacing: None,
             load_error: None,
             changed_on_disk: false,
             last_mtime_check: Instant::now(),
@@ -430,6 +433,7 @@ impl App {
         self.deck = None;
         self.loaded.clear();
         self.loading = None;
+        self.replacing = None;
         self.changed_on_disk = false;
         self.mtime_rx = None;
         self.find.clear();

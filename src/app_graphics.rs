@@ -8,6 +8,9 @@ use crate::show::{ClockCfg, Corner, Fader, LogoCfg, TitleCfg, TitleLook};
 /// Seconds the pause picture and the graphics take to come and go.
 const PAUSE_FADE: f32 = 0.5;
 const FADE: f32 = 0.35;
+/// Live: how long the clock button waits for the second click, and how soon is too soon.
+const ASK: Duration = Duration::from_secs(4);
+const HASTY: Duration = Duration::from_millis(400);
 
 /// A picture with its texture.
 #[derive(Clone)]
@@ -95,6 +98,8 @@ pub(super) struct GraphicsUi {
     logo_pic: FilePic,
     clock: Fader,
     clock_pic: Option<(String, u32, f32, Drawn)>,
+    /// Live: the clock button was pressed once.
+    clock_asked: Option<Instant>,
     titles: Vec<Title>,
     pen: Option<Pen>,
     /// What lies over the slides now.
@@ -117,6 +122,7 @@ impl Default for GraphicsUi {
             logo_pic: FilePic::default(),
             clock: Fader::new(FADE),
             clock_pic: None,
+            clock_asked: None,
             titles: Vec::new(),
             pen: None,
             layers: Vec::new(),
@@ -442,18 +448,7 @@ impl App {
             {
                 self.show.graphics.logo.on = !cfg.logo.on;
             }
-            let word = if cfg.clock.countdown {
-                "Countdown"
-            } else {
-                "Clock"
-            };
-            if ui
-                .add(button(Icon::Clock, word).selected(cfg.clock.on).quiet())
-                .on_hover_text("Over the slides, on the outputs")
-                .clicked()
-            {
-                self.show.graphics.clock.on = !cfg.clock.on;
-            }
+            self.clock_button(ui, &cfg.clock);
             for (i, t) in cfg.titles.iter().enumerate() {
                 let on = shown.as_ref() == Some(t);
                 let words = if t.name.trim().is_empty() {
@@ -477,6 +472,44 @@ impl App {
         });
         if let Some(t) = title {
             self.show_title(t);
+        }
+    }
+
+    /// The clock over the slides. In Live it only comes with a second click, so a slip of the
+    /// hand does not put it on the outputs; off is one click.
+    fn clock_button(&mut self, ui: &mut egui::Ui, cfg: &ClockCfg) {
+        let asked = self.graphics.clock_asked.map(|t| t.elapsed());
+        let asked = asked.filter(|t| *t < ASK && self.live() && !cfg.on);
+        if asked.is_none() {
+            self.graphics.clock_asked = None;
+        }
+        let word = match (asked.is_some(), cfg.countdown) {
+            (false, true) => "Countdown",
+            (false, false) => "Clock",
+            (true, true) => "Click again: countdown on the outputs",
+            (true, false) => "Click again: clock on the outputs",
+        };
+        let mut b = button(Icon::Clock, word).selected(cfg.on).quiet();
+        if let Some(t) = asked {
+            b = button(Icon::Clock, word).selected(true);
+            ui.ctx().request_repaint_after(ASK - t);
+        }
+        let hover = if self.live() && !cfg.on {
+            "Over the slides, on the outputs. In Live: click twice"
+        } else {
+            "Over the slides, on the outputs"
+        };
+        if !ui.add(b).on_hover_text(hover).clicked() {
+            return;
+        }
+        match asked {
+            None if self.live() && !cfg.on => self.graphics.clock_asked = Some(Instant::now()),
+            // A hasty double click is no answer.
+            Some(t) if t < HASTY => {}
+            _ => {
+                self.graphics.clock_asked = None;
+                self.show.graphics.clock.on = !cfg.on;
+            }
         }
     }
 

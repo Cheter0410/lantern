@@ -13,6 +13,8 @@ in PowerPoint, Keynote or LibreOffice. Written in Rust (egui), for macOS, Window
   step, before the next slide: they fade, fly, float, wipe, zoom or turn in (and out) as set there.
 - **Several presentations in one show:** *Add presentation* below the slide list puts another file
   (PowerPoint, PDF, picture …) after the last slide; GO runs from one into the next without a gap.
+  *Replace* in its heading (*Replace presentation* below the list when there is only one) puts another file, such as
+  a newer version, in its place: slides found again by title and order keep their timecode and other settings.
   Slides are numbered through the whole show. A file that can't be opened is black and keeps its place.
 - **Order and skipping:** drag a slide in the list, or *Earlier* / *Later* in its settings. The new
   order also goes into the presentation itself (`.pptx`, `.odp`); the file from before is kept in the
@@ -71,7 +73,7 @@ in PowerPoint, Keynote or LibreOffice. Written in Rust (egui), for macOS, Window
   presentation again after its last slide (sponsors, admission). A button stops them; a blackout or the pause picture
   does too. GO always goes on by hand, also out of the loop.
 - **Over the slides (Settings › Graphics):** names with what the person does (lower thirds), a logo, and a clock or the
-  stage countdown, on the displays and in NDI. They can also go out alone as an NDI source with transparency, for a
+  stage countdown, on the displays and in NDI. In Live the clock button takes two clicks to switch it on. They can also go out alone as an NDI source with transparency, for a
   video mixer.
 - **Fitted picture (Settings › Picture):** for each display the corners can be pulled into place (keystone), the
   picture moved, its edges cut off and its brightness lowered. NDI stays as it is.
@@ -82,7 +84,7 @@ in PowerPoint, Keynote or LibreOffice. Written in Rust (egui), for macOS, Window
   show* and the recent shows. A new show is a folder at a place you choose, holding the presentation
   (copied or moved there) and `<Show name>.lantern` – copy, back up or take it to another computer as
   one piece. A setup wizard then goes through the output (display, NDI, frame rate, test picture),
-  the sound (device, channels, test tone) and the timecode before the main window opens.
+  the sound (device, channels, output test) and the timecode before the main window opens.
   *Migrate* turns an older show (`talk.pptx` with `talk.lantern` next to it) into a show folder,
   with all its settings. *Shows* in the top bar goes back to the start screen.
 - A changed presentation is noticed and can be reloaded without losing the slide settings. A
@@ -110,8 +112,8 @@ Lantern plays videos with FFmpeg, which the packages bring along (see `packaging
 when built from source it uses an installed `ffmpeg` (e.g. `brew install ffmpeg`).
 
 **Sound (Settings › Audio):** output device, stereo or mono and on which channels (e.g. 3–4 of an
-8-channel interface), sample rate (44.1 to 96 kHz or the device's own), fade length, a test tone (pink noise) and
-a level meter. With NDI on, the sound goes along with the picture too.
+8-channel interface), sample rate (44.1 to 96 kHz or the device's own), fade length, an output test
+(a voice names each output, then a subwoofer test) and a level meter. With NDI on, the sound goes along with the picture too.
 
 **What moves:** PowerPoint's effects in space (cube, page curl, vortex …) are played as the nearest flat one or as a
 fade. Morph moves whole pictures, shapes and text boxes; it does not reshape letters or outlines, and a shape that

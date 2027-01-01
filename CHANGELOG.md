@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.12.0
+
+- **Replace a presentation** by a newer version without a new show: *Replace presentation* below the slide list, or
+  *Replace* in the menu of its heading when there are several. Slides found again by title and order keep their timecode,
+  transitions and other settings; Lantern says how many are new or gone, and which timecodes went with them. In a show
+  folder the new file is copied into it, the one from before stays there. A file that can't be opened changes nothing.
+- **Clock in Live:** switching the clock or countdown over the slides on takes two clicks in Live; off is still one.
+  OSC works as before.
+- **Output test:** the voice says "Lantern Output 1 Left" and "Lantern Output 2 Right", then comes one subwoofer test on
+  both sides at the same time (together as loud as one side before). The voice is a man's now, slower and clearer,
+  with a pause after each word.
+- The **test tone** (pink noise) is gone; the output test takes its place, in the setup wizard too.
+
 ## 1.11.0
 
 - **Transparency** from PowerPoint's emphasis: shapes and paragraphs become see-through as a whole and stay so on the

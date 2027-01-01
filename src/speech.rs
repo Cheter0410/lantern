@@ -1,9 +1,17 @@
 //! Spoken words for the output test, by the computer's own voice (offline). As in Show Master.
-//! Each text is spoken once and kept as a WAV file for every show.
+//! Each text is spoken once and kept as a WAV file for every show. A man's voice where there is
+//! one, a little deeper and with clear consonants, and a pause after each word: it has to be
+//! understood in an echoing hall.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// Played this much slower, which makes the voice a little deeper.
+const DEEPER: f64 = 0.94;
+/// How much is added above `CLEAR_FROM` Hz, where the consonants are.
+const CLEARER: f32 = 0.7;
+const CLEAR_FROM: f32 = 1_800.0;
 
 /// `text` as mono samples, spoken now if it never was before.
 pub fn clip(dir: &Path, text: &str, sample_rate: u32) -> Result<Vec<f32>, String> {
@@ -27,7 +35,8 @@ fn file_for(dir: &Path, text: &str) -> PathBuf {
     let hash = text.bytes().fold(0x811c_9dc5_u32, |h, b| {
         (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
     });
-    dir.join(format!("{clean}-{hash:08x}.wav"))
+    // Another voice, another name: files of the one before are not used.
+    dir.join(format!("{clean}-{hash:08x}-clear.wav"))
 }
 
 fn read(file: &Path, sample_rate: u32) -> Result<Vec<f32>, String> {
@@ -36,7 +45,8 @@ fn read(file: &Path, sample_rate: u32) -> Result<Vec<f32>, String> {
     if audio.is_empty() {
         return Err("the speech file is empty".into());
     }
-    Ok(resample(&audio, rate, sample_rate))
+    let slower = (f64::from(rate) * DEEPER).round() as u32;
+    Ok(resample(&clearer(audio, rate), slower, sample_rate))
 }
 
 /// The first channel of a 16 bit WAV file and its rate: what the voices write.
@@ -72,6 +82,23 @@ fn wav(data: &[u8]) -> Option<(Vec<f32>, u32)> {
     }
 }
 
+/// More of the high part of the voice. The loudest sample stays as loud as it was.
+fn clearer(mut audio: Vec<f32>, rate: u32) -> Vec<f32> {
+    let peak = |a: &[f32]| a.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    let before = peak(&audio);
+    let k = 1.0 - (-std::f32::consts::TAU * CLEAR_FROM / rate.max(1) as f32).exp();
+    let mut low = 0.0;
+    for s in &mut audio {
+        low += k * (*s - low);
+        *s += CLEARER * (*s - low);
+    }
+    let after = peak(&audio);
+    if after > 1e-4 {
+        audio.iter_mut().for_each(|s| *s *= before / after);
+    }
+    audio
+}
+
 fn resample(audio: &[f32], from: u32, to: u32) -> Vec<f32> {
     if from == to {
         return audio.to_vec();
@@ -88,12 +115,23 @@ fn resample(audio: &[f32], from: u32, to: u32) -> Vec<f32> {
         .collect()
 }
 
+/// The text with a pause after each word, where the voice takes that in the text.
+fn paced(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let pause = if cfg!(target_os = "macos") {
+        " [[slnc 220]] "
+    } else {
+        " "
+    };
+    words.join(pause)
+}
+
 /// Speak into `to`, which appears only once it is whole.
 fn speak(to: &Path, text: &str) -> Result<(), String> {
     // The text goes through a file: it never becomes part of a command.
     let input = to.with_extension("txt");
     let part = to.with_extension("part.wav");
-    std::fs::write(&input, text).map_err(|e| e.to_string())?;
+    std::fs::write(&input, paced(text)).map_err(|e| e.to_string())?;
     let made = run(&input, &part);
     let _ = std::fs::remove_file(&input);
     let made = made.and_then(|()| std::fs::rename(&part, to).map_err(|e| e.to_string()));
@@ -131,12 +169,15 @@ fn pick_voice(list: &str) -> Option<String> {
             locale.starts_with("en").then_some((name.trim(), locale))
         })
         .collect();
-    ["Samantha", "Daniel"]
-        .iter()
-        .find_map(|n| english.iter().find(|(f, _)| f == n))
-        .or_else(|| english.iter().find(|(_, l)| *l == "en_US"))
-        .or(english.first())
-        .map(|(n, _)| n.to_string())
+    // Names of some voices go on with the language: "Reed (English (US))".
+    [
+        "Daniel", "Alex", "Reed", "Rocko", "Ralph", "Fred", "Samantha",
+    ]
+    .iter()
+    .find_map(|n| (english.iter()).find(|(f, _)| f.split(" (").next() == Some(*n)))
+    .or_else(|| english.iter().find(|(_, l)| *l == "en_US"))
+    .or(english.first())
+    .map(|(n, _)| n.to_string())
 }
 
 #[cfg(target_os = "macos")]
@@ -152,9 +193,11 @@ fn run(input: &Path, to: &Path) -> Result<(), String> {
             VOICE.get_or_init(|| v)
         }
     };
-    let args: [&OsStr; 8] = [
+    let args: [&OsStr; 10] = [
         "-v".as_ref(),
         voice.as_ref(),
+        "-r".as_ref(),
+        "150".as_ref(),
         "-f".as_ref(),
         input.as_ref(),
         "-o".as_ref(),
@@ -173,12 +216,17 @@ fn run(input: &Path, to: &Path) -> Result<(), String> {
         Add-Type -AssemblyName System.Speech; \
         $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
         $v = $s.GetInstalledVoices() | Where-Object { $_.Enabled } | \
-            Sort-Object { $_.VoiceInfo.Culture.TwoLetterISOLanguageName -ne 'en' } | \
+            Sort-Object { $_.VoiceInfo.Culture.TwoLetterISOLanguageName -ne 'en' }, \
+                { $_.VoiceInfo.Gender -ne 'Male' } | \
             Select-Object -First 1; \
         if (-not $v) { throw 'no voice is installed' }; \
         $s.SelectVoice($v.VoiceInfo.Name); \
+        $s.Rate = -2; \
         $s.SetOutputToWaveFile($env:SM_OUT); \
-        $s.Speak([IO.File]::ReadAllText($env:SM_IN)); \
+        $p = New-Object System.Speech.Synthesis.PromptBuilder($v.VoiceInfo.Culture); \
+        foreach ($w in [IO.File]::ReadAllText($env:SM_IN).Split(' ')) { \
+            $p.AppendText($w); $p.AppendBreak([TimeSpan]::FromMilliseconds(220)) }; \
+        $s.Speak($p); \
         $s.Dispose()";
     let args = [
         OsStr::new("-NoProfile"),
@@ -197,9 +245,14 @@ fn run(input: &Path, to: &Path) -> Result<(), String> {
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn run(input: &Path, to: &Path) -> Result<(), String> {
-    let args: [&OsStr; 6] = [
+    let args: [&OsStr; 10] = [
         "-v".as_ref(),
         "en".as_ref(),
+        "-s".as_ref(),
+        "145".as_ref(),
+        // Between words, in 10 ms.
+        "-g".as_ref(),
+        "20".as_ref(),
         "-w".as_ref(),
         to.as_ref(),
         "-f".as_ref(),
@@ -233,8 +286,11 @@ mod tests {
         std::fs::write(file_for(&d, "Front Left"), &w).unwrap();
         // No voice needed: the file is there.
         let audio = clip(&d, "Front Left", 48_000).unwrap();
-        assert_eq!(audio.len(), 960);
-        assert!((audio[10] - 0.25).abs() < 1e-3);
+        // Deeper: a little longer than the file.
+        assert_eq!(audio.len(), (960.0 / DEEPER) as usize);
+        let peak = audio.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!((peak - 0.25).abs() < 1e-2, "{peak}");
+        assert!(audio[900] > 0.1);
         for n in 0..w.len() {
             let _ = wav(&w[..n]);
         }
@@ -253,7 +309,12 @@ mod tests {
         let list = "Anna                de_DE    # Hallo\n\
                     Bad News            en_US    # Hi\n\
                     Samantha            en_US    # Hi\n";
+        // No man's voice here.
         assert_eq!(pick_voice(list).as_deref(), Some("Samantha"));
+        let more = format!("{list}Reed (Englisch (USA)) en_US # Hi\n");
+        assert_eq!(pick_voice(&more).as_deref(), Some("Reed (Englisch (USA))"));
+        let all = format!("{more}Daniel  en_GB  # Hi\n");
+        assert_eq!(pick_voice(&all).as_deref(), Some("Daniel"));
         assert_eq!(pick_voice("Anna  de_DE  # Hallo"), None);
     }
 
@@ -262,7 +323,11 @@ mod tests {
     #[ignore]
     fn this_computer_speaks() {
         let d = folder("speaks");
-        let a = clip(&d, "Front Left", 48_000).unwrap();
+        let a = clip(&d, "Lantern Output 1 Left", 48_000).unwrap();
+        if let Some(f) = std::env::var_os("LANTERN_VOICE") {
+            let raw: Vec<u8> = a.iter().flat_map(|s| s.to_le_bytes()).collect();
+            std::fs::write(f, raw).unwrap();
+        }
         assert!(a.len() > 10_000 && a.iter().any(|s| s.abs() > 0.05));
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(d);

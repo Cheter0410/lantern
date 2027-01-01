@@ -602,6 +602,18 @@ impl Show {
             .collect()
     }
 
+    /// Another file for a presentation.
+    pub fn set_file(&mut self, i: usize, file: PathBuf) {
+        match i {
+            0 => self.presentation = file,
+            i => {
+                if let Some(p) = self.more.get_mut(i - 1) {
+                    p.file = file;
+                }
+            }
+        }
+    }
+
     pub fn part(&self, i: usize) -> Option<&PartCfg> {
         match i {
             0 => Some(&self.play),

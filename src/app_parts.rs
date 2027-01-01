@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::reel::Reel;
-use crate::show::{Part, PartCfg};
+use crate::show::{Part, PartCfg, SlideCfg};
 
 /// One presentation, read and ready to be drawn. Kept while its file stays as it is.
 #[derive(Clone)]
@@ -15,6 +15,9 @@ pub(super) struct Loaded {
     pub clips: Clips,
 }
 
+const REPLACE: &str = "Another file in its place, such as a newer version. Slides keep their \
+                       timecode, transitions and other settings";
+
 /// The files of the show and their dates.
 pub(super) type Dates = Vec<(PathBuf, Option<SystemTime>)>;
 
@@ -25,6 +28,14 @@ pub(super) struct Loading {
     rx: Receiver<Outcome>,
     pub status: Arc<Mutex<String>>,
     pub started: Instant,
+}
+
+/// Another file for a presentation of the show. It takes the place once it could be read.
+pub(super) struct Replacing {
+    part: usize,
+    file: PathBuf,
+    /// Copied into the show folder for this: removed again if it can't be read.
+    copied: bool,
 }
 
 fn has_ext(p: &Path, ext: &str) -> bool {
@@ -211,7 +222,7 @@ impl App {
     /// (Re)load the presentations of the show in the background: those that are new or have
     /// changed on the disk.
     pub(super) fn load(&mut self, ctx: &egui::Context) {
-        let files = self.show.files();
+        let files = self.files_to_read();
         self.mtime_rx = None;
         self.changed_on_disk = false;
         self.load_error = None;
@@ -259,6 +270,88 @@ impl App {
         });
     }
 
+    /// The files of the show, with the one that is to replace another.
+    fn files_to_read(&self) -> Vec<PathBuf> {
+        let mut files = self.show.files();
+        if let Some(r) = &self.replacing {
+            if let Some(f) = files.get_mut(r.part) {
+                f.clone_from(&r.file);
+            }
+        }
+        files
+    }
+
+    /// The new file was read: it takes the place. It wasn't: all stays as it was. Gives the
+    /// presentation that was replaced.
+    fn finish_replacing(&mut self, outcome: &mut Outcome) -> Option<usize> {
+        let r = self.replacing.take()?;
+        let old = self.show.files().get(r.part).cloned()?;
+        let new = outcome.get_mut(r.part)?;
+        let Err(e) = new else {
+            if old.extension() != r.file.extension() {
+                // The order was for the pages of the other file.
+                if let Some(p) = self.show.part_mut(r.part) {
+                    p.order.clear();
+                }
+            }
+            self.show.set_file(r.part, r.file);
+            return Some(r.part);
+        };
+        self.file_warning = Some(format!(
+            "{} can't be opened, {} stays in the show. {e}",
+            file_name(&r.file),
+            file_name(&old)
+        ));
+        if r.copied {
+            let _ = std::fs::remove_file(&r.file);
+        }
+        *new = match self.loaded.iter().find(|l| l.file == old) {
+            Some(l) => Ok(l.clone()),
+            None => Err("The presentation can't be opened.".into()),
+        };
+        None
+    }
+
+    /// After a replacement: how many slides are new or gone, and which keyframes went with them.
+    fn tell_replaced(&mut self, part: usize, before: &[SlideCfg], from: &[Option<usize>]) {
+        let own = |i: &usize| self.slides[*i].part == part;
+        let all = (0..self.slides.len()).filter(own).count();
+        let new = (0..self.slides.len())
+            .filter(own)
+            .filter(|i| from.get(*i).is_none_or(Option::is_none))
+            .count();
+        let gone: Vec<(usize, &SlideCfg)> = before
+            .iter()
+            .enumerate()
+            .filter(|(i, s)| s.part == part && !from.contains(&Some(*i)))
+            .collect();
+        let name = self.show.files().get(part).map(|f| file_name(f));
+        let name = name.unwrap_or_default();
+        let word = if all == 1 { "slide" } else { "slides" };
+        let mut text = format!("{name} is in the show – {all} {word}");
+        if new > 0 {
+            text += &format!(", {new} new");
+        }
+        if !gone.is_empty() {
+            text += &format!(", {} no longer there", gone.len());
+        }
+        let lost: Vec<String> = gone
+            .iter()
+            .filter(|(_, s)| s.trigger == Trigger::Timecode)
+            .map(|(i, s)| match s.title.trim() {
+                "" => format!("slide {} ({})", i + 1, s.tc),
+                t => format!("slide {} {t} ({})", i + 1, s.tc),
+            })
+            .collect();
+        if !lost.is_empty() {
+            self.file_warning = Some(format!(
+                "{name} no longer has these slides with a timecode: {}",
+                lost.join(", ")
+            ));
+        }
+        self.note(text);
+    }
+
     /// Every frame: take over what was read.
     pub(super) fn look_at_loading(&mut self) {
         match self.loading.as_ref().map(|l| l.rx.try_recv()) {
@@ -271,8 +364,10 @@ impl App {
         }
     }
 
-    fn finish_load(&mut self, outcome: Outcome) {
+    fn finish_load(&mut self, mut outcome: Outcome) {
         self.loading = None;
+        let replaced = self.finish_replacing(&mut outcome);
+        let before = replaced.map(|_| self.show.slides.clone());
         let files = self.show.files();
         let mut errors = Vec::new();
         let mut parts: Vec<Option<Loaded>> = Vec::new();
@@ -356,6 +451,9 @@ impl App {
             _ => format!("{} presentations", files.len()),
         };
         self.note(format!("{what} loaded – {all} slides"));
+        if let (Some(part), Some(before)) = (replaced, before) {
+            self.tell_replaced(part, &before, &from);
+        }
     }
 
     /// The slides have other places now: `to` says where one went.
@@ -477,10 +575,71 @@ impl App {
         }
     }
 
+    fn pick_replacement(&mut self, part: usize, ctx: &egui::Context) {
+        let mut dialog = rfd::FileDialog::new().add_filter(
+            "Presentations and pictures",
+            crate::showfolder::PRESENTATIONS,
+        );
+        if let Some(d) = self.show.files().get(part).and_then(|f| f.parent()) {
+            dialog = dialog.set_directory(d);
+        }
+        if let Some(f) = dialog.pick_file() {
+            self.replace_presentation(part, &f, ctx);
+        }
+    }
+
+    /// Another file, such as a newer version, in place of a presentation. The slides keep their
+    /// settings as after a change of the file itself. In a show folder the file is copied into it;
+    /// the one from before stays where it is.
+    pub(super) fn replace_presentation(&mut self, part: usize, file: &Path, ctx: &egui::Context) {
+        if self.live() {
+            self.locked();
+            return;
+        }
+        if self.sorting() || self.loading.is_some() {
+            self.note("The presentation is still being read or saved – one moment");
+            return;
+        }
+        if !crate::showfolder::is_presentation(file) {
+            self.note(format!("Not a presentation: {}", file_name(file)));
+            return;
+        }
+        let Some(old) = self.show.files().get(part).cloned() else {
+            return;
+        };
+        if old == file {
+            // The same file: read it again if it has changed.
+            self.load(ctx);
+            return;
+        }
+        let folder = self
+            .show_file
+            .as_deref()
+            .and_then(crate::showfolder::folder_of);
+        let new = match folder.map(|d| crate::showfolder::bring_in(file, &d)) {
+            None => file.to_path_buf(),
+            Some(Ok(p)) => p,
+            Some(Err(e)) => {
+                self.note(e);
+                return;
+            }
+        };
+        self.replacing = Some(Replacing {
+            part,
+            copied: new != file,
+            file: new,
+        });
+        self.load(ctx);
+    }
+
     /// The presentations in another order, or some left out.
     pub(super) fn rearrange(&mut self, order: &[usize], ctx: &egui::Context) {
         if self.sorting() {
             self.note("The new order is still being saved – one moment");
+            return;
+        }
+        if self.replacing.is_some() {
+            self.note("A presentation is being replaced – one moment");
             return;
         }
         let on_air = self.player.current.map(|c| self.part_of(c));
@@ -527,6 +686,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let mut order: Option<Vec<usize>> = None;
         let mut play = false;
+        let mut replace = false;
         ui.push_id(("part", part), |ui| {
             Frame::new()
                 .fill(ui_kit::c::BG3)
@@ -567,6 +727,13 @@ impl App {
                                         && ui.add(button(Icon::Down, "Later").quiet()).clicked()
                                     {
                                         swap(part, part + 1);
+                                    }
+                                    if ui
+                                        .add(button(Icon::Refresh, "Replace").quiet())
+                                        .on_hover_text(REPLACE)
+                                        .clicked()
+                                    {
+                                        replace = true;
                                     }
                                     if ui
                                         .add(button(Icon::Close, "Take out of the show").quiet())
@@ -615,12 +782,16 @@ impl App {
         if play {
             self.goto_by(self.start_of(part), logui::Why::Clicked);
         }
+        if replace {
+            self.pick_replacement(part, &ctx);
+        }
         if let Some(o) = order.filter(|o| !o.is_empty()) {
             self.rearrange(&o, &ctx);
         }
     }
 
-    /// Below the slides: another presentation.
+    /// Below the slides: another presentation, or a newer version of the only one (with several,
+    /// each has it in its heading).
     pub(super) fn add_button(&mut self, ui: &mut egui::Ui) {
         if self.live() {
             return;
@@ -633,6 +804,15 @@ impl App {
         {
             let ctx = ui.ctx().clone();
             self.pick_more(&ctx);
+        }
+        if self.show.more.is_empty()
+            && ui
+                .add(button(Icon::Refresh, "Replace presentation").quiet())
+                .on_hover_text(REPLACE)
+                .clicked()
+        {
+            let ctx = ui.ctx().clone();
+            self.pick_replacement(0, &ctx);
         }
     }
 }

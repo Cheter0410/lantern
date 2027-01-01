@@ -496,7 +496,16 @@ fn new_show_runs_the_setup_wizard() {
     h.get_by_label("Next").click();
     h.run_steps(3);
     assert_eq!(h.state().screen, Screen::Wizard(Step::Audio));
-    assert!(h.query_by_label("Test tone").is_some());
+    // Also when Lantern was in Live with the show before.
+    h.state_mut().settings.live = true;
+    h.run_steps(2);
+    h.get_by_label("Test outputs").click();
+    h.run_steps(3);
+    assert!(h.state().output_test.what().is_some());
+    h.get_by_label("Stop test").click();
+    h.run_steps(2);
+    assert!(h.state().output_test.what().is_none());
+    h.state_mut().settings.live = false;
     shots.take(&mut h, "s4-wizard-audio");
     h.get_by_label("Back").click();
     h.run_steps(3);
@@ -1888,7 +1897,7 @@ fn a_stuck_sound_system_does_not_stop_the_show() {
     h.state_mut().settings_tab = super::SettingsTab::Audio;
     let t = Instant::now();
     h.run_steps(5);
-    h.get_by_label("Test tone").click();
+    h.get_by_label("Test outputs").click();
     h.get_by_label("Open again").click();
     h.run_steps(3);
     h.state_mut().command(crate::osc::Command::Go);
@@ -2125,12 +2134,12 @@ fn the_output_test_is_blocked_in_live() {
     h.run_steps(2);
     assert_eq!(h.state().output_test.what(), Some(What::All));
     run_until(&mut h, "the left side", |a| {
-        a.output_test.now() == Some("Front Left")
+        a.output_test.now() == Some("Lantern Output 1 Left")
     });
     Shots(std::env::var_os("LANTERN_SHOTS").map(PathBuf::from)).take(&mut h, "output-test");
     h.get_by_label("Only right").click();
     run_until(&mut h, "the right side", |a| {
-        a.output_test.now() == Some("Front Right")
+        a.output_test.now() == Some("Lantern Output 2 Right")
     });
     // It repeats.
     wait(&mut h, 2500);

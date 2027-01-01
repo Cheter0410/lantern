@@ -600,3 +600,136 @@ fn shapes_see_through_other_letters_and_endless() {
     drop(h);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A newer version of a presentation takes its place; the show stays as it is.
+#[test]
+fn a_presentation_is_replaced_by_a_newer_version() {
+    let (dir, mut h) = two("replace");
+    let ctx = h.ctx.clone();
+    let set = |a: &mut App, i: usize, tc: &str| {
+        a.show.slides[i].trigger = crate::show::Trigger::Timecode;
+        a.show.slides[i].tc = tc.into();
+    };
+    set(h.state_mut(), 1, "00:00:01:00");
+    set(h.state_mut(), 4, "00:00:05:00");
+    h.state_mut().goto(Some(1));
+    let before = h.state().show.clone();
+
+    // One that can't be read: everything stays.
+    let broken = dir.join("broken.pdf");
+    std::fs::write(&broken, b"no pdf").expect("write");
+    h.state_mut().replace_presentation(1, &broken, &ctx);
+    assert_eq!(h.state().show, before, "not before it is read");
+    run_until(&mut h, "the refusal", |a| a.loading.is_none());
+    assert_eq!(h.state().show, before);
+    assert_eq!(h.state().slides.len(), 5);
+    let told = h.state_mut().file_warning.take().expect("told");
+    assert!(told.contains("broken.pdf"), "{told}");
+    assert!(broken.exists(), "the user's own file");
+
+    // A newer version with one more slide.
+    let newer = dir.join("second talk v2.pdf");
+    std::fs::write(&newer, pdf(3)).expect("write");
+    h.state_mut().replace_presentation(1, &newer, &ctx);
+    run_until(&mut h, "the newer version", |a| a.slides.len() == 6);
+    let a = h.state();
+    assert_eq!(a.show.files(), [dir.join("show.pdf"), newer]);
+    assert_eq!(a.show.slides[1].tc, "00:00:01:00");
+    assert_eq!(a.show.slides[4].tc, "00:00:05:00");
+    assert_eq!(a.player.current, Some(1));
+    let note = a.message.as_ref().map(|m| m.0.clone()).unwrap_or_default();
+    assert!(note.contains("3 slides, 1 new"), "{note}");
+    assert!(dir.join("second talk.pdf").exists(), "kept");
+    assert_eq!(a.file_warning, None);
+
+    // A shorter one: the lost keyframe is named.
+    let short = dir.join("short.pdf");
+    std::fs::write(&short, pdf(1)).expect("write");
+    h.state_mut().replace_presentation(1, &short, &ctx);
+    run_until(&mut h, "the short one", |a| a.slides.len() == 4);
+    let told = h.state().file_warning.clone().expect("told");
+    assert!(told.contains("00:00:05:00"), "{told}");
+    h.run_steps(3);
+    shots().take(&mut h, "56-replaced");
+
+    // Not in Live.
+    h.state_mut().set_live(true);
+    h.state_mut()
+        .replace_presentation(1, &dir.join("second talk.pdf"), &ctx);
+    assert!(h.state().loading.is_none());
+    drop(h);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_only_presentation_is_replaced_from_below_the_list() {
+    let top = temp_dir("replace-one");
+    // A show folder: the new file is copied into it.
+    let dir = top.join("show");
+    std::fs::create_dir_all(&dir).expect("folder");
+    let mut h = show_of(&dir, 3);
+    h.run_steps(3);
+    assert!(h.query_by_label("Replace presentation").is_some());
+    shots().take(&mut h, "57-replace-button");
+    let ctx = h.ctx.clone();
+    let newer = top.join("show.pdf");
+    std::fs::write(&newer, pdf(4)).expect("write");
+    h.state_mut().replace_presentation(0, &newer, &ctx);
+    run_until(&mut h, "the newer version", |a| a.slides.len() == 4);
+    assert_eq!(h.state().show.presentation, dir.join("show 2.pdf"));
+    assert!(dir.join("show.pdf").exists());
+    // Broken: its copy does not stay behind.
+    let broken = top.join("broken.pdf");
+    std::fs::write(&broken, b"no pdf").expect("write");
+    h.state_mut().replace_presentation(0, &broken, &ctx);
+    run_until(&mut h, "the refusal", |a| a.loading.is_none());
+    assert_eq!(h.state().show.presentation, dir.join("show 2.pdf"));
+    assert!(broken.exists() && !dir.join("broken.pdf").exists());
+    assert_eq!(h.state().slides.len(), 4);
+    h.state_mut().save_now();
+    let file = h.state().show_file.clone().expect("show file");
+    let back = crate::show::Show::load(&file).expect("load");
+    assert_eq!(back.presentation, dir.join("show 2.pdf"));
+    h.state_mut().set_live(true);
+    h.run_steps(3);
+    assert!(h.query_by_label("Replace presentation").is_none());
+    drop(h);
+    let _ = std::fs::remove_dir_all(top);
+}
+
+/// In Live one click on the clock button is not enough to put it on the outputs.
+#[test]
+fn the_clock_needs_two_clicks_in_live() {
+    let dir = temp_dir("clock-live");
+    let mut h = show_of(&dir, 2);
+    h.run_steps(3);
+    h.get_by_label("Clock").click();
+    h.run_steps(2);
+    assert!(h.state().show.graphics.clock.on, "Edit: one click");
+    h.state_mut().set_live(true);
+    h.run_steps(2);
+    h.get_by_label("Clock").click();
+    h.run_steps(2);
+    assert!(!h.state().show.graphics.clock.on, "off: one click");
+    h.get_by_label("Clock").click();
+    h.run_steps(2);
+    let again = "Click again: clock on the outputs";
+    h.get_by_label(again).click();
+    h.run_steps(2);
+    assert!(!h.state().show.graphics.clock.on, "a hasty double click");
+    shots().take(&mut h, "58-clock-asks");
+    wait(&mut h, 450);
+    h.get_by_label(again).click();
+    h.run_steps(2);
+    assert!(h.state().show.graphics.clock.on);
+    // Asked and left alone: back to the start.
+    h.get_by_label("Clock").click();
+    h.run_steps(2);
+    h.get_by_label("Clock").click();
+    h.run_steps(2);
+    wait(&mut h, 4_200);
+    assert!(h.query_by_label(again).is_none());
+    assert!(!h.state().show.graphics.clock.on);
+    drop(h);
+    let _ = std::fs::remove_dir_all(dir);
+}

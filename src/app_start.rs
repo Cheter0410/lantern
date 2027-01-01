@@ -644,7 +644,7 @@ impl App {
                     Step::Audio => (
                         "Where does the sound go?",
                         "Videos in the presentation play their sound here. Choose the device and \
-                         the channels, then press Test tone and listen on the PA.",
+                         the channels, then press Test outputs and listen on the PA.",
                     ),
                     Step::Timecode => (
                         "Does the show follow timecode?",
@@ -852,6 +852,7 @@ impl App {
 
     pub(super) fn finish_wizard(&mut self) {
         self.test.on = false;
+        self.output_test.stop();
         self.save_now();
         self.screen = Screen::Main;
     }

@@ -56,6 +56,10 @@ impl App {
             self.locked();
             return;
         }
+        if self.replacing.is_some() {
+            self.note("A presentation is being replaced – one moment");
+            return;
+        }
         let files = self.show.files();
         let Some(file) = files.get(part) else { return };
         if !self.loaded.iter().any(|l| l.file == *file) {

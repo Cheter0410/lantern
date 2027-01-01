@@ -1,4 +1,4 @@
-//! Sound out: one mixer plays the videos' sound (and a test tone) on the
+//! Sound out: one mixer plays the videos' sound (and the output test) on the
 //! chosen device and channels, fades voices in and out, measures the level
 //! and hands a copy of the mix to NDI.
 //!
@@ -497,8 +497,6 @@ pub struct Output {
     /// The answer seen last, and since when.
     last: Answer,
     opened: Instant,
-    /// A test tone was asked for while opening.
-    tone: bool,
     lists: Lists,
 }
 
@@ -550,7 +548,6 @@ impl Output {
             opening: None,
             last: Answer::default(),
             opened: Instant::now(),
-            tone: false,
             lists: Lists::default(),
         }
     }
@@ -590,9 +587,6 @@ impl Output {
                 self.opened = Instant::now();
             }
             (self.status, self.ok, self.disconnected) = (a.status, a.ok, a.disconnected);
-            if std::mem::take(&mut self.tone) {
-                self.add_tone();
-            }
             // Gone, and the audio thread has not said so: it may be stuck itself.
             if self.ok
                 && self.opened.elapsed() > SETTLE
@@ -631,23 +625,6 @@ impl Output {
 
     pub fn lists(&self) -> &Lists {
         &self.lists
-    }
-
-    /// Two seconds of pink noise on the chosen channels (the same on both).
-    pub fn test_tone(&mut self) {
-        if self.opening.is_some() {
-            self.tone = true;
-        } else {
-            self.add_tone();
-        }
-    }
-
-    fn add_tone(&self) {
-        let rate = self.mixer.rate();
-        let v = Voice::new(1.0, rate);
-        v.push(&pink_noise(rate, 2.0));
-        v.eof.store(true, Ordering::Relaxed);
-        self.mixer.add(v);
     }
 }
 
@@ -885,41 +862,6 @@ impl System for Cpal {
     }
 }
 
-/// Pink noise (equal energy per octave), about -18 dBFS RMS, interleaved
-/// stereo with the same signal on both sides; short fades at the ends.
-pub fn pink_noise(rate: u32, secs: f32) -> Vec<f32> {
-    let n = (rate as f32 * secs) as usize;
-    let mut seed: u32 = 0x1234_5678;
-    let mut white = move || {
-        // xorshift: fast, the same every time.
-        seed ^= seed << 13;
-        seed ^= seed >> 17;
-        seed ^= seed << 5;
-        seed as f32 / u32::MAX as f32 * 2.0 - 1.0
-    };
-    // Paul Kellet's filter: white noise to pink within ±0.05 dB.
-    let mut b = [0.0f32; 7];
-    let mut out = Vec::with_capacity(n * 2);
-    let fade = (rate as f32 * 0.02).max(1.0);
-    for i in 0..n {
-        let w = white();
-        b[0] = 0.99886 * b[0] + w * 0.0555179;
-        b[1] = 0.99332 * b[1] + w * 0.0750759;
-        b[2] = 0.96900 * b[2] + w * 0.153_852;
-        b[3] = 0.86650 * b[3] + w * 0.3104856;
-        b[4] = 0.55000 * b[4] + w * 0.5329522;
-        b[5] = -0.7616 * b[5] - w * 0.0168980;
-        let pink = b[0] + b[1] + b[2] + b[3] + b[4] + b[5] + b[6] + w * 0.5362;
-        b[6] = w * 0.115926;
-        let env = (i as f32 / fade).min((n - i) as f32 / fade).min(1.0);
-        // The filter's sum runs at about 1.8 RMS; 0.07 makes about -18 dBFS.
-        let x = pink * 0.07 * env;
-        out.push(x);
-        out.push(x);
-    }
-    out
-}
-
 #[derive(Clone, Copy)]
 struct Route {
     channels: usize,
@@ -1080,7 +1022,6 @@ pub(crate) mod tests {
         o.apply(&on());
         o.look("Interface");
         o.reopen();
-        o.test_tone();
         assert!(t.elapsed() < Duration::from_millis(200));
         let v = Voice::new(1.0, 48_000);
         v.push(&vec![0.1; 48_000 * 2 * 3]);
@@ -1185,24 +1126,6 @@ pub(crate) mod tests {
         m.mix(1, &mut out);
         assert!(v.is_gone());
         assert!(m.voices.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn pink_noise_is_pink_and_not_too_loud() {
-        let rate = 48_000;
-        let s = pink_noise(rate, 2.0);
-        assert_eq!(s.len(), 2 * 96_000);
-        let left: Vec<f32> = s.iter().step_by(2).copied().collect();
-        let rms = (left.iter().map(|x| x * x).sum::<f32>() / left.len() as f32).sqrt();
-        let db = 20.0 * rms.log10();
-        assert!((-22.0..-14.0).contains(&db), "{db} dBFS");
-        assert!(left.iter().all(|x| x.abs() < 1.0), "no clipping");
-        assert!(left[0].abs() < 1e-3, "fades in");
-        // Pink: a lot more energy low than high. Energy of the signal vs.
-        // its first difference (a high-pass) – white noise gives ~2x, pink far less.
-        let e = left.iter().map(|x| x * x).sum::<f32>();
-        let d = left.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum::<f32>();
-        assert!(d / e < 0.5, "high share {}", d / e);
     }
 
     #[test]

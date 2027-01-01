@@ -1,6 +1,6 @@
-//! The output test, for before a rehearsal or show: a voice says "Front Left" on the left and
-//! "Front Right" on the right, each followed by a subwoofer test. The same sound as in Show
-//! Master's Checks tab. Made on a thread of its own: speaking takes a moment the first time.
+//! The output test, for before a rehearsal or show: a voice says "Lantern Output 1 Left" on the
+//! left and "Lantern Output 2 Right" on the right, then one subwoofer test on both together. The
+//! same sound as in Show Master's Checks tab. Made on a thread of its own: speaking takes a moment the first time.
 
 use crate::audio::{Mixer, Voice};
 use crate::speech;
@@ -20,7 +20,7 @@ const SUB_TEXT: &str = "This is a subwoofer test";
 /// What to test.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum What {
-    /// Both sides one after the other, with the subwoofer.
+    /// Both sides one after the other, then the subwoofer on both.
     All,
     /// Only one side says its name, over and over: 0 left, 1 right.
     One(usize),
@@ -138,22 +138,16 @@ fn make(what: What, mono: bool, dir: Option<&Path>, rate: u32) -> Made {
         r.map_err(|e| problem = Some(e)).ok()
     };
     let names: &[&str] = if mono {
-        &["Mono"]
+        &["Lantern Output 1 Mono"]
     } else {
-        &["Front Left", "Front Right"]
+        &["Lantern Output 1 Left", "Lantern Output 2 Right"]
     };
     let mut audio = Vec::new();
     let mut steps = Vec::new();
     let gap = |s: f64| (s * f64::from(rate)) as usize;
-    let add = |audio: &mut Vec<f32>, side: usize, sound: &[f32], after: usize| {
-        for s in sound {
-            // Mono is the middle between left and right: the same on both.
-            audio.extend(match (mono, side) {
-                (true, _) => [*s, *s],
-                (_, 0) => [*s, 0.0],
-                _ => [0.0, *s],
-            });
-        }
+    // How loud on the left and on the right.
+    let add = |audio: &mut Vec<f32>, [l, r]: [f32; 2], sound: &[f32], after: usize| {
+        audio.extend(sound.iter().flat_map(|s| [s * l, s * r]));
         audio.resize(audio.len() + after * 2, 0.0);
     };
     audio.resize(gap(0.1) * 2, 0.0);
@@ -166,18 +160,29 @@ fn make(what: What, mono: bool, dir: Option<&Path>, rate: u32) -> Made {
             text: (*name).to_string(),
         });
         let spoken = say(name).unwrap_or_else(|| beeps(rate, side + 1));
-        add(&mut audio, side, &spoken, gap(0.5));
-        if what == What::All {
-            let sub = say(SUB_TEXT).unwrap_or_else(|| beeps(rate, 1));
-            add(&mut audio, side, &sub, gap(0.4));
-            steps.push(Step {
-                at: audio.len() as u64 / 2,
-                text: format!("{name} · Subwoofer"),
-            });
-            add(&mut audio, side, &brown_noise(rate, NOISE_SECS), gap(0.5));
-        } else {
-            audio.resize(audio.len() + gap(0.5) * 2, 0.0);
-        }
+        let on = match (mono, side) {
+            // Mono is the middle between left and right: the same on both.
+            (true, _) => [1.0, 1.0],
+            (_, 0) => [1.0, 0.0],
+            _ => [0.0, 1.0],
+        };
+        let after = if what == What::All { 0.5 } else { 1.0 };
+        add(&mut audio, on, &spoken, gap(after));
+    }
+    if what == What::All {
+        steps.push(Step {
+            at: audio.len() as u64 / 2,
+            text: if mono {
+                "Subwoofer test".into()
+            } else {
+                "Subwoofer test: left and right".into()
+            },
+        });
+        // The same bass from both sides adds up: together as loud as one alone.
+        let on = if mono { [1.0; 2] } else { [0.5; 2] };
+        let sub = say(SUB_TEXT).unwrap_or_else(|| beeps(rate, 1));
+        add(&mut audio, on, &sub, gap(0.4));
+        add(&mut audio, on, &brown_noise(rate, NOISE_SECS), gap(0.5));
     }
     Made {
         audio,
@@ -320,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn each_side_plays_on_its_own_output() {
+    fn each_side_alone_then_the_subwoofer_on_both() {
         // No voice here: beeps.
         let m = make(What::All, false, None, 48_000);
         assert!(m.problem.is_some());
@@ -328,18 +333,22 @@ mod tests {
         assert_eq!(
             texts,
             [
-                "Front Left",
-                "Front Left · Subwoofer",
-                "Front Right",
-                "Front Right · Subwoofer"
+                "Lantern Output 1 Left",
+                "Lantern Output 2 Right",
+                "Subwoofer test: left and right"
             ]
         );
-        let right = m.steps[2].at as usize;
-        assert!(right > 5 * 48_000);
+        let (right, sub) = (m.steps[1].at as usize, m.steps[2].at as usize);
+        assert!(m.audio.len() / 2 - sub > 5 * 48_000);
         for (i, f) in m.audio.chunks_exact(2).enumerate() {
-            assert!(f[0] == 0.0 || i < right);
-            assert!(f[1] == 0.0 || i >= right);
+            if i < sub {
+                assert!(f[0] == 0.0 || i < right);
+                assert!(f[1] == 0.0 || i >= right);
+            } else {
+                assert_eq!(f[0], f[1]);
+            }
         }
+        assert!(m.audio[(sub + 48_000) * 2..].iter().any(|s| s.abs() > 0.02));
         let one = make(What::One(1), false, None, 48_000);
         assert_eq!(one.steps.len(), 1);
         assert!(one.audio.chunks_exact(2).all(|f| f[0] == 0.0));
