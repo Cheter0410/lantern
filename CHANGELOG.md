@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.3
+
+- Windows: the installer does not open Lantern afterwards when Showtime Suite asks it not to (`/START=0`).
+
 ## 1.12.2
 
 - **Output test:** the computer's own voice says the names (Linux needs espeak-ng for it), a man's where there is one.

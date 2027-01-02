@@ -39,4 +39,11 @@ Name: "{autoprograms}\Lantern"; Filename: "{app}\lantern.exe"
 Name: "{autodesktop}\Lantern"; Filename: "{app}\lantern.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\lantern.exe"; Description: "{cm:LaunchProgram,Lantern}"; Flags: nowait postinstall
+Filename: "{app}\lantern.exe"; Description: "{cm:LaunchProgram,Lantern}"; Flags: nowait postinstall; Check: StartAfterwards
+
+[Code]
+// Showtime Suite passes /START=0 so that "Update all" does not open every app.
+function StartAfterwards: Boolean;
+begin
+  Result := ExpandConstant('{param:START|1}') <> '0';
+end;
